@@ -35,6 +35,25 @@ class Settings(BaseSettings):
     hazard_rate_limit_count: int = Field(5, ge=1, le=1000)
     hazard_rate_limit_window_s: int = Field(3600, ge=1, le=86400)
     hazard_show_pending: bool = True  # pending reports visible (as unconfirmed) to signed-in users
+    # Community Nearby Emergency Response
+    nearby_radius_km: float = Field(2.0, gt=0, le=50.0)
+    nearby_location_freshness_s: int = Field(300, ge=30, le=3600)
+    nearby_max_accuracy_m: float = Field(500.0, gt=0, le=5000.0)
+    nearby_max_notifications_per_sos: int = Field(15, ge=1, le=200)
+    nearby_rate_limit_count: int = Field(3, ge=1, le=50)
+    nearby_rate_limit_window_s: int = Field(900, ge=60, le=86400)
+    nearby_max_responders_per_sos: int = Field(5, ge=1, le=50)
+    nearby_event_ttl_hours: int = Field(6, ge=1, le=72)
+    sos_create_rate_limit_count: int = Field(25, ge=1, le=200)
+    sos_create_rate_limit_window_s: int = Field(3600, ge=60, le=86400)
+    firebase_credentials_path: Path | None = None
+
+    @field_validator("firebase_credentials_path")
+    @classmethod
+    def resolve_firebase_path(cls, value: Path | None) -> Path | None:
+        if value is None:
+            return None
+        return value if value.is_absolute() else BACKEND_DIR / value
 
     @field_validator("graph_path")
     @classmethod

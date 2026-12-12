@@ -5,6 +5,8 @@ import androidx.room.Room
 import com.resq.emergency.data.*
 import com.resq.emergency.data.assistant.ChatHistory
 import com.resq.emergency.data.assistant.MIGRATION_2_3
+import com.resq.emergency.data.community.CommunityRepository
+import com.resq.emergency.data.community.EmergencyNotificationHelper
 import com.resq.emergency.data.contacts.ConnectedContactsRepository
 import com.resq.emergency.data.contacts.MIGRATION_3_4
 import com.resq.emergency.data.offline.*
@@ -62,10 +64,16 @@ class ResQApplication : Application() {
     val hazards by lazy { HazardRepository(api, cache) }
     val contacts by lazy { ConnectedContactsRepository(db.contacts()) }
     val sos by lazy { SosRepository(this, api, session, db.dao(), contacts) }
+    val community by lazy { CommunityRepository(this, api, session) }
     val hazardOutbox by lazy { HazardOutbox(api, session, db.hazards()) { sos.schedule() } }
     val chat by lazy { ChatHistory(db.chat()) }
     val auth by lazy { AuthRepository(api, session, cache) }
     val shelters by lazy { ShelterRepository(api, cache, filesDir.resolve("shelters.json")) }
+
+    override fun onCreate() {
+        super.onCreate()
+        EmergencyNotificationHelper.ensureChannels(this)
+    }
 
     /** Foreground catch-up: verify /health, send what is queued, then refresh caches. */
     suspend fun sync() {
@@ -77,6 +85,7 @@ class ResQApplication : Application() {
             { shelters.refreshAll() },
             { hazards.refreshVerified() },
             { sos.refreshStatuses() },
+            { community.syncOnForeground() },
         )
         for (step in steps) {
             try {

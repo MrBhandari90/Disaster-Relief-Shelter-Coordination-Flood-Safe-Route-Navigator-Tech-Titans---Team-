@@ -339,3 +339,157 @@ class SosNote(Input):
 class SosPage(BaseModel):
     items: list[SosResponderOut]
     total: int
+
+
+# ---- Community Nearby Emergency Response ----
+
+from app.models import (  # noqa: E402
+    CommunityLifecycleStatus,
+    NotificationDeliveryStatus,
+    ResponderAssignmentStatus,
+)
+
+
+class AvailabilityUpdate(Input):
+    alerts_enabled: bool
+    available_to_assist: bool
+    latitude: float | None = Field(None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(None, ge=-180, le=180, allow_inf_nan=False)
+    accuracy_m: float | None = Field(None, ge=0, le=100_000, allow_inf_nan=False)
+    location_captured_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_location(self):
+        has = (self.latitude is not None, self.longitude is not None)
+        if has[0] != has[1]:
+            raise ValueError("latitude and longitude must be given together")
+        if has[0] and self.location_captured_at is not None and self.location_captured_at.tzinfo is None:
+            raise ValueError("location_captured_at needs a time zone")
+        return self
+
+
+class TokenRegistrationIn(Input):
+    fcm_token: str | None = Field(None, max_length=512)
+
+
+class AvailabilityOut(BaseModel):
+    alerts_enabled: bool
+    available_to_assist: bool
+    has_location: bool
+    has_fcm_token: bool
+    location_updated_at: UtcDatetime | None
+    accuracy_m: float | None
+
+
+class NotificationConfirmIn(Input):
+    notification_id: str | None = None
+    sos_id: str | None = None
+
+
+class VerifiedHazardBrief(BaseModel):
+    id: str
+    category: HazardCategory
+    severity: HazardSeverity
+    description: str
+    latitude: float
+    longitude: float
+    distance_km: float
+
+
+class NearbyEmergencySummary(BaseModel):
+    sos_id: str
+    event_id: str
+    category: SosCategory
+    headcount: int
+    distance_km: float
+    lifecycle_status: CommunityLifecycleStatus
+    my_responder_status: ResponderAssignmentStatus | None
+    responders_count: int
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+
+
+class NearbyEmergencyDetail(BaseModel):
+    sos_id: str
+    event_id: str
+    category: SosCategory
+    headcount: int
+    notes: str | None
+    distance_km: float
+    location_freshness_s: int | None
+    location_stale: bool
+    location_is_last_known: bool
+    approx_latitude: float | None
+    approx_longitude: float | None
+    # Exact coordinates are revealed ONLY after accepting assistance for active emergencies.
+    latitude: float | None
+    longitude: float | None
+    responders_count: int
+    max_responders: int
+    lifecycle_status: CommunityLifecycleStatus
+    my_responder_status: ResponderAssignmentStatus | None
+    accepted_at: UtcDatetime | None
+    created_at: UtcDatetime
+    expires_at: UtcDatetime
+    safety_warning: str
+    nearby_verified_hazards: list[VerifiedHazardBrief]
+
+
+class ResponderStatusUpdate(Input):
+    status: ResponderAssignmentStatus
+
+
+class CreatorResponderBrief(BaseModel):
+    responder_name: str
+    status: ResponderAssignmentStatus
+    accepted_at: UtcDatetime
+    updated_at: UtcDatetime
+    verification_note: str
+
+
+class CommunityStatusEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    from_status: CommunityLifecycleStatus | None
+    to_status: CommunityLifecycleStatus
+    note: str | None
+    created_at: UtcDatetime
+
+
+class SosCreatorProgressOut(BaseModel):
+    sos_id: str
+    event_id: str
+    lifecycle_status: CommunityLifecycleStatus
+    eligible_count: int
+    notification_attempts: int
+    sent_count: int
+    confirmed_delivery_count: int
+    failed_count: int
+    accepted_responders_count: int
+    responders: list[CreatorResponderBrief]
+    status_history: list[CommunityStatusEventOut]
+    expires_at: UtcDatetime
+
+
+class AdminCommunityEventOut(BaseModel):
+    event_id: str
+    sos_id: str
+    sender_name: str | None
+    category: SosCategory
+    sos_status: SosStatus
+    lifecycle_status: CommunityLifecycleStatus
+    latitude: float | None
+    longitude: float | None
+    eligible_count: int
+    notification_attempts: int
+    sent_count: int
+    confirmed_delivery_count: int
+    accepted_responders_count: int
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    expires_at: UtcDatetime
+
+
+class AdminCommunityOverviewOut(BaseModel):
+    active_events: list[AdminCommunityEventOut]
+    resolved_events: list[AdminCommunityEventOut]
+    push_configured: bool

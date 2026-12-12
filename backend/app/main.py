@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import auth, hazards, health, routing, shelters, sos
+from app.api.routes import auth, community, hazards, health, routing, shelters, sos
 from app.core.config import Settings
 from app.db.init_db import init_db
 from app.db.session import build_engine, build_session_factory
@@ -16,6 +16,7 @@ from app.routing.graph import GraphManager
 from app.routing.db_hazards import DatabaseHazardProvider
 from app.routing.hazards import HazardProvider
 from app.routing.service import RouteService
+from app.services.push import FirebasePushService
 
 MAX_ROUTE_BODY_BYTES = 1024
 MAX_HAZARD_BODY_BYTES = 8192  # a 1000-character description can take 4 bytes per character
@@ -50,6 +51,7 @@ def create_app(settings: Settings | None = None,
     app.state.route_service = RouteService(
         settings, graphs,
         hazard_provider or DatabaseHazardProvider(app.state.session_factory, graphs, settings))
+    app.state.push_service = FirebasePushService(settings.firebase_credentials_path)
     logging.getLogger("app").setLevel(logging.DEBUG if settings.debug else logging.INFO)
 
     @app.middleware("http")
@@ -92,7 +94,7 @@ def create_app(settings: Settings | None = None,
         return {"message": "Welcome to the ResQ API", "version": settings.api_version}
 
     app.include_router(health.router)
-    for module in (health, auth, shelters, hazards, sos, routing):
+    for module in (health, auth, shelters, hazards, sos, routing, community):
         app.include_router(module.router, prefix="/api/v1")
     return app
 

@@ -74,12 +74,14 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _activeStatusSosId = MutableStateFlow<String?>(null)
     val activeStatusSosId = _activeStatusSosId.asStateFlow()
+    val communityProgress = application.community.creatorProgressBySos
 
     private var locateJob: Job? = null
 
     fun bind(id: String) {
         if (userId.value == id) return
         userId.value = id
+        application.community.bindUser(id)
         repository.schedule()
         viewModelScope.launch { repository.retryEligibleSms() }
         refreshStatuses()
@@ -206,7 +208,11 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
                 launch { repository.dispatchSmsForSos(id) }
                 launch {
                     val outcome = repository.send(id)
-                    if (outcome == Outcome.RETRY_LATER) repository.schedule()
+                    if (outcome == Outcome.RETRY_LATER) {
+                        repository.schedule()
+                    } else {
+                        refreshStatuses()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -260,6 +266,24 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             repository.retryEligibleSms()
             runCatching { repository.refreshStatuses() }
+            alerts.value.mapNotNull { it.serverId }.forEach { serverId ->
+                application.community.refreshCreatorProgress(serverId)
+            }
+        }
+    }
+
+    fun refreshCommunityProgress(serverId: String) {
+        viewModelScope.launch {
+            application.community.refreshCreatorProgress(serverId)
+        }
+    }
+
+    fun resolveCommunitySos(serverId: String) {
+        viewModelScope.launch {
+            runCatching {
+                application.community.resolveSos(serverId)
+                repository.refreshStatuses()
+            }
         }
     }
 }

@@ -75,4 +75,9 @@ dependencies {
     implementation(libs.room.ktx)
     ksp(libs.room.compiler)
     implementation(libs.work)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.messaging)
+}
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

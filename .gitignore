@@ -13,3 +13,6 @@ third_party/
 .cxx/
 .server_pids/
 tunnel_url.txt
+app/google-services.json
+*firebase*adminsdk*.json
+.kotlin/

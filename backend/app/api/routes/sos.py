@@ -4,7 +4,7 @@ Retries are safe: the Idempotency-Key header is unique per sender."""
 import re
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -15,6 +15,11 @@ from app.db.session import get_db
 from app.models import SOS_TRANSITIONS, Role, SosAlert, SosEvent, SosStatus, User
 from app.schemas import (SosCreate, SosEventOut, SosMineOut, SosNote, SosPage,
                          SosResponderOut)
+from app.services.community import (
+    dispatch_pending_notifications,
+    ensure_event_for_sos,
+    sync_sos_terminal_state,
+)
 
 router = APIRouter(prefix="/sos", tags=["sos"])
 KEY = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -47,7 +52,8 @@ def _same_request(alert: SosAlert, data: SosCreate) -> bool:
 
 
 @router.post("", response_model=SosMineOut, status_code=201)
-def create(data: SosCreate, response: Response, db: Session = Depends(get_db),
+def create(data: SosCreate, request: Request, response: Response, background_tasks: BackgroundTasks,
+           db: Session = Depends(get_db),
            user: User = Depends(active_user),
            idempotency_key: str = Header(alias="Idempotency-Key", default="")):
     if not KEY.match(idempotency_key):
@@ -55,6 +61,16 @@ def create(data: SosCreate, response: Response, db: Session = Depends(get_db),
     existing = db.scalar(select(SosAlert).where(
         SosAlert.sender_id == user.id, SosAlert.idempotency_key == idempotency_key))
     if existing is None:
+        settings = request.app.state.settings
+        recent_cutoff = naive_utc() - timedelta(seconds=settings.sos_create_rate_limit_window_s)
+        recent_sos_count = db.scalar(
+            select(func.count()).select_from(SosAlert).where(
+                SosAlert.sender_id == user.id,
+                SosAlert.created_at >= recent_cutoff,
+            )
+        ) or 0
+        if recent_sos_count >= settings.sos_create_rate_limit_count:
+            raise HTTPException(429, "Too many SOS requests in a short window")
         captured = naive_utc(data.location_captured_at) if data.location_captured_at else None
         if captured and captured > naive_utc() + FUTURE_TOLERANCE:
             raise HTTPException(422, "location_captured_at is in the future")
@@ -70,6 +86,16 @@ def create(data: SosCreate, response: Response, db: Session = Depends(get_db),
             db.add(SosEvent(alert_id=alert.id, from_status=None,
                             to_status=SosStatus.UNACKNOWLEDGED, actor_id=user.id, note="Received"))
             db.commit()
+            db.refresh(alert)
+            event, created = ensure_event_for_sos(db, alert, settings)
+            if created:
+                background_tasks.add_task(
+                    dispatch_pending_notifications,
+                    request.app.state.session_factory,
+                    settings,
+                    request.app.state.push_service,
+                    event.id,
+                )
             return alert
         except IntegrityError:  # a concurrent retry won the race
             db.rollback()
@@ -120,6 +146,10 @@ def _change(db: Session, alert_id: str, actor: User, target: SosStatus, note: st
         raise HTTPException(409, "This alert was changed by someone else; reload it")
     db.add(SosEvent(alert_id=alert.id, from_status=previous, to_status=target,
                     actor_id=actor.id, note=note, created_at=moment))
+    if target in (SosStatus.RESOLVED, SosStatus.CANCELLED):
+        sync_sos_terminal_state(
+            db, alert, actor.id, resolved=(target == SosStatus.RESOLVED), note=note
+        )
     db.commit()
     db.refresh(alert)
     return alert

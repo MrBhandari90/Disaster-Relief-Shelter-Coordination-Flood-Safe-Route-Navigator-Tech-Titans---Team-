@@ -112,6 +112,101 @@ data class SosRequest(
 )
 data class SosReceipt(val id: String, val status: String)
 
+data class AvailabilityUpdateRequest(
+    @SerializedName("alerts_enabled") val alertsEnabled: Boolean,
+    @SerializedName("available_to_assist") val availableToAssist: Boolean,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    @SerializedName("accuracy_m") val accuracyM: Double? = null,
+    @SerializedName("location_captured_at") val locationCapturedAt: String? = null,
+)
+data class TokenRegistrationRequest(@SerializedName("fcm_token") val fcmToken: String?)
+data class AvailabilityOut(
+    @SerializedName("alerts_enabled") val alertsEnabled: Boolean,
+    @SerializedName("available_to_assist") val availableToAssist: Boolean,
+    @SerializedName("has_location") val hasLocation: Boolean,
+    @SerializedName("has_fcm_token") val hasFcmToken: Boolean,
+    @SerializedName("location_updated_at") val locationUpdatedAt: String?,
+    @SerializedName("accuracy_m") val accuracyM: Double?,
+)
+data class NotificationConfirmIn(
+    @SerializedName("notification_id") val notificationId: String? = null,
+    @SerializedName("sos_id") val sosId: String? = null,
+)
+data class VerifiedHazardBrief(
+    val id: String,
+    val category: String,
+    val severity: String,
+    val description: String,
+    val latitude: Double,
+    val longitude: Double,
+    @SerializedName("distance_km") val distanceKm: Double,
+)
+data class NearbyEmergencySummary(
+    @SerializedName("sos_id") val sosId: String,
+    @SerializedName("event_id") val eventId: String,
+    val category: String,
+    val headcount: Int,
+    @SerializedName("distance_km") val distanceKm: Double,
+    @SerializedName("lifecycle_status") val lifecycleStatus: String,
+    @SerializedName("my_responder_status") val myResponderStatus: String?,
+    @SerializedName("responders_count") val respondersCount: Int,
+    @SerializedName("created_at") val createdAt: String,
+    @SerializedName("expires_at") val expiresAt: String,
+)
+data class NearbyEmergencyDetail(
+    @SerializedName("sos_id") val sosId: String,
+    @SerializedName("event_id") val eventId: String,
+    val category: String,
+    val headcount: Int,
+    val notes: String?,
+    @SerializedName("distance_km") val distanceKm: Double,
+    @SerializedName("location_freshness_s") val locationFreshnessS: Int?,
+    @SerializedName("location_stale") val locationStale: Boolean,
+    @SerializedName("location_is_last_known") val locationIsLastKnown: Boolean,
+    @SerializedName("approx_latitude") val approxLatitude: Double?,
+    @SerializedName("approx_longitude") val approxLongitude: Double?,
+    val latitude: Double?,
+    val longitude: Double?,
+    @SerializedName("responders_count") val respondersCount: Int,
+    @SerializedName("max_responders") val maxResponders: Int,
+    @SerializedName("lifecycle_status") val lifecycleStatus: String,
+    @SerializedName("my_responder_status") val myResponderStatus: String?,
+    @SerializedName("accepted_at") val acceptedAt: String?,
+    @SerializedName("created_at") val createdAt: String,
+    @SerializedName("expires_at") val expiresAt: String,
+    @SerializedName("safety_warning") val safetyWarning: String,
+    @SerializedName("nearby_verified_hazards") val nearbyVerifiedHazards: List<VerifiedHazardBrief>,
+)
+data class ResponderStatusUpdate(val status: String)
+data class CreatorResponderBrief(
+    @SerializedName("responder_name") val responderName: String,
+    val status: String,
+    @SerializedName("accepted_at") val acceptedAt: String,
+    @SerializedName("updated_at") val updatedAt: String,
+    @SerializedName("verification_note") val verificationNote: String,
+)
+data class CommunityStatusEventOut(
+    @SerializedName("from_status") val fromStatus: String?,
+    @SerializedName("to_status") val toStatus: String,
+    val note: String?,
+    @SerializedName("created_at") val createdAt: String,
+)
+data class SosCreatorProgressOut(
+    @SerializedName("sos_id") val sosId: String,
+    @SerializedName("event_id") val eventId: String,
+    @SerializedName("lifecycle_status") val lifecycleStatus: String,
+    @SerializedName("eligible_count") val eligibleCount: Int,
+    @SerializedName("notification_attempts") val notificationAttempts: Int,
+    @SerializedName("sent_count") val sentCount: Int,
+    @SerializedName("confirmed_delivery_count") val confirmedDeliveryCount: Int,
+    @SerializedName("failed_count") val failedCount: Int,
+    @SerializedName("accepted_responders_count") val acceptedRespondersCount: Int,
+    val responders: List<CreatorResponderBrief>,
+    @SerializedName("status_history") val statusHistory: List<CommunityStatusEventOut>,
+    @SerializedName("expires_at") val expiresAt: String,
+)
+
 interface ResQApi {
     @POST("api/v1/auth/register") suspend fun register(@Body body: RegisterRequest): User
     @POST("api/v1/auth/login") suspend fun login(@Body body: LoginRequest): TokenResponse
@@ -146,6 +241,25 @@ interface ResQApi {
         @Path("shelterId") shelterId: String,
         @Body body: RouteRequest,
     ): Route
+    @GET("api/v1/community/availability") suspend fun communityAvailability(): AvailabilityOut
+    @PUT("api/v1/community/availability") suspend fun updateCommunityAvailability(@Body body: AvailabilityUpdateRequest): AvailabilityOut
+    @PUT("api/v1/community/fcm-token") suspend fun registerFcmToken(@Body body: TokenRegistrationRequest): AvailabilityOut
+    @DELETE("api/v1/community/fcm-token") suspend fun revokeFcmToken(): AvailabilityOut
+    @POST("api/v1/community/notifications/confirm") suspend fun confirmCommunityNotification(@Body body: NotificationConfirmIn): Map<String, String>
+    @GET("api/v1/community/emergencies") suspend fun myNearbyEmergencies(): List<NearbyEmergencySummary>
+    @GET("api/v1/community/emergencies/{sosId}") suspend fun nearbyEmergencyDetail(@Path("sosId") sosId: String): NearbyEmergencyDetail
+    @POST("api/v1/community/emergencies/{sosId}/accept") suspend fun acceptNearbyEmergency(@Path("sosId") sosId: String): NearbyEmergencyDetail
+    @POST("api/v1/community/emergencies/{sosId}/status") suspend fun updateResponderStatus(
+        @Path("sosId") sosId: String,
+        @Body body: ResponderStatusUpdate,
+    ): NearbyEmergencyDetail
+    @POST("api/v1/community/emergencies/{sosId}/cancel") suspend fun cancelResponderAssistance(@Path("sosId") sosId: String): NearbyEmergencyDetail
+    @POST("api/v1/community/emergencies/{sosId}/route") suspend fun routeToNearbyEmergency(
+        @Path("sosId") sosId: String,
+        @Body body: RouteRequest,
+    ): Route
+    @GET("api/v1/community/sos/{sosId}/progress") suspend fun sosCreatorProgress(@Path("sosId") sosId: String): SosCreatorProgressOut
+    @POST("api/v1/community/sos/{sosId}/resolve") suspend fun resolveCommunitySos(@Path("sosId") sosId: String): SosCreatorProgressOut
 }
 
 fun createApi(

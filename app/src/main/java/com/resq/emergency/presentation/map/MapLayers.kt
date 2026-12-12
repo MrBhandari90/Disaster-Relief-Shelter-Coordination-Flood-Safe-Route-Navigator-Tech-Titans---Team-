@@ -25,6 +25,7 @@ const val SHELTER_LAYER = "resq-shelters"
 private const val SHELTERS = "resq-shelter-source"
 private const val SELECTED_SHELTERS = "resq-selected-shelter-source"
 private const val USER = "resq-user-source"
+private const val SOS_MARKER = "resq-sos-source"
 private const val ROUTE = "resq-route-source"
 private const val DESTINATION = "resq-destination-source"
 private const val HAZARDS = "resq-hazard-source"
@@ -32,7 +33,7 @@ private const val PIN = "resq-pin-source"
 const val HAZARD_LAYER = "resq-hazards"
 
 /** Symbols differ in shape as well as color. */
-enum class Marker { OPEN, CLOSED, USER, HAZARD_VERIFIED, HAZARD_PENDING, PIN }
+enum class Marker { OPEN, CLOSED, USER, HAZARD_VERIFIED, HAZARD_PENDING, PIN, SOS }
 
 fun markerBitmap(marker: Marker, density: Float): Bitmap {
     val size = (32 * density).toInt()
@@ -58,35 +59,44 @@ fun markerBitmap(marker: Marker, density: Float): Bitmap {
         close()
     }
     when (marker) {
-        // Verified: solid red triangle with "!". Pending: hollow dashed triangle with "?" dot only.
+        // Verified: solid emergency red triangle with "!". Pending: amber dashed triangle.
         Marker.HAZARD_VERIFIED -> {
             paint.style = Paint.Style.FILL; paint.color = 0xFFFFFFFF.toInt(); canvas.drawPath(triangle(0.02f), paint)
-            paint.color = 0xFFC62828.toInt(); canvas.drawPath(triangle(0.16f), paint)
+            paint.color = 0xFFD32F2F.toInt(); canvas.drawPath(triangle(0.16f), paint)
             line(0.5f, 0.42f, 0.5f, 0.64f, 0xFFFFFFFF)
             paint.style = Paint.Style.FILL; paint.color = 0xFFFFFFFF.toInt(); canvas.drawCircle(c, size * 0.75f, size * 0.05f, paint)
         }
         Marker.HAZARD_PENDING -> {
-            paint.style = Paint.Style.FILL; paint.color = 0xCCFFFFFF.toInt(); canvas.drawPath(triangle(0.1f), paint)
-            paint.style = Paint.Style.STROKE; paint.strokeWidth = size * 0.07f
-            paint.color = 0xFF6D4C41.toInt(); paint.pathEffect = DashPathEffect(floatArrayOf(size * 0.12f, size * 0.07f), 0f)
+            paint.style = Paint.Style.FILL; paint.color = 0xE6FFFFFF.toInt(); canvas.drawPath(triangle(0.1f), paint)
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = size * 0.08f
+            paint.color = 0xFFD97706.toInt(); paint.pathEffect = DashPathEffect(floatArrayOf(size * 0.12f, size * 0.07f), 0f)
             canvas.drawPath(triangle(0.1f), paint)
             paint.pathEffect = null
             paint.style = Paint.Style.FILL; canvas.drawCircle(c, size * 0.6f, size * 0.05f, paint)
         }
         Marker.PIN -> {
-            circle(c * 0.8f, 0xFF111111); circle(c * 0.62f, 0xFFFFB300); circle(c * 0.22f, 0xFF111111)
+            circle(c * 0.8f, 0xFF15171A); circle(c * 0.62f, 0xFFFFB300); circle(c * 0.22f, 0xFF15171A)
         }
         Marker.OPEN -> {
-            circle(c, 0xFFFFFFFF); circle(c * 0.85f, 0xFFC62828)
+            circle(c, 0xFFFFFFFF); circle(c * 0.85f, 0xFF2E7D32)
             line(0.28f, 0.52f, 0.44f, 0.68f, 0xFFFFFFFF)
             line(0.42f, 0.68f, 0.73f, 0.35f, 0xFFFFFFFF)
         }
         Marker.CLOSED -> {
-            circle(c, 0xFF111111); circle(c * 0.8f, 0xFFFFFFFF)
-            line(0.33f, 0.33f, 0.67f, 0.67f, 0xFF111111)
-            line(0.33f, 0.67f, 0.67f, 0.33f, 0xFF111111)
+            circle(c, 0xFF626B78); circle(c * 0.8f, 0xFFFFFFFF)
+            line(0.33f, 0.33f, 0.67f, 0.67f, 0xFF626B78)
+            line(0.33f, 0.67f, 0.67f, 0.33f, 0xFF626B78)
         }
-        Marker.USER -> { circle(c * 0.75f, 0xFF111111); circle(c * 0.62f, 0xFFFFFFFF); circle(c * 0.38f, 0xFF1565C0) }
+        Marker.USER -> { circle(c * 0.75f, 0xFF15171A); circle(c * 0.62f, 0xFFFFFFFF); circle(c * 0.38f, 0xFF1565C0) }
+        Marker.SOS -> {
+            circle(c * 0.96f, 0x33D32F2F)
+            circle(c * 0.72f, 0xFFFFFFFF)
+            circle(c * 0.58f, 0xFFD32F2F)
+            line(0.5f, 0.34f, 0.5f, 0.54f, 0xFFFFFFFF)
+            paint.style = Paint.Style.FILL
+            paint.color = 0xFFFFFFFF.toInt()
+            canvas.drawCircle(c, size * 0.65f, size * 0.06f, paint)
+        }
     }
     return bitmap
 }
@@ -103,13 +113,20 @@ fun Style.addResQLayers(density: Float) {
     addSource(GeoJsonSource(SHELTERS))
     addSource(GeoJsonSource(SELECTED_SHELTERS))
     addSource(GeoJsonSource(USER))
+    addSource(GeoJsonSource(SOS_MARKER))
     addSource(GeoJsonSource(ROUTE))
     addSource(GeoJsonSource(DESTINATION))
     addSource(GeoJsonSource(HAZARDS))
     addSource(GeoJsonSource(PIN))
     // Added first so that shelter and user markers stay on top.
+    addLayer(LineLayer("resq-route-casing", ROUTE).withProperties(
+        PropertyFactory.lineColor("#0D47A1"),
+        PropertyFactory.lineWidth(8.5f),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+    ))
     addLayer(LineLayer("resq-route", ROUTE).withProperties(
-        PropertyFactory.lineColor("#1565C0"),
+        PropertyFactory.lineColor("#42A5F5"),
         PropertyFactory.lineWidth(5f),
         PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
@@ -131,6 +148,7 @@ fun Style.addResQLayers(density: Float) {
     addLayer(symbols(HAZARD_LAYER, HAZARDS))
     addLayer(symbols(SHELTER_LAYER, SHELTERS))
     addLayer(symbols("resq-pin", PIN))
+    addLayer(symbols("resq-sos", SOS_MARKER))
     addLayer(symbols("resq-user", USER))
 }
 
@@ -159,6 +177,13 @@ fun Style.showUser(latitude: Double?, longitude: Double?) {
         listOf(feature(longitude, latitude, Marker.USER))
     } else emptyList()
     getSourceAs<GeoJsonSource>(USER)?.setGeoJson(FeatureCollection.fromFeatures(features))
+}
+
+fun Style.showEmergencySos(latitude: Double?, longitude: Double?) {
+    val features = if (latitude != null && longitude != null) {
+        listOf(feature(longitude, latitude, Marker.SOS))
+    } else emptyList()
+    getSourceAs<GeoJsonSource>(SOS_MARKER)?.setGeoJson(FeatureCollection.fromFeatures(features))
 }
 
 /** Draws the server's road geometry and highlights the destination; null removes both. */

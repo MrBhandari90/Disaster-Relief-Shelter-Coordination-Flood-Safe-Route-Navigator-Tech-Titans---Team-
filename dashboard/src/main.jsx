@@ -117,8 +117,13 @@ function App() {
       const shelters = []
       let page = 1, part
       do { part = await api(`/shelters?page_size=100&page=${page++}`); shelters.push(...part.items) } while (part.items.length && shelters.length < part.total)
-      const [pending, verified, sos] = await Promise.all([api(HAZARDS + 'PENDING'), api(HAZARDS + 'VERIFIED'), api('/sos?limit=200')])
-      setData({ shelters, pending, verified, sos, at: new Date() }); setError('')
+      const [pending, verified, sos, community] = await Promise.all([
+        api(HAZARDS + 'PENDING'),
+        api(HAZARDS + 'VERIFIED'),
+        api('/sos?limit=200'),
+        api('/community/admin/overview').catch(() => ({ active_events: [], resolved_events: [], push_configured: false })),
+      ])
+      setData({ shelters, pending, verified, sos, community, at: new Date() }); setError('')
     } catch (x) { setError('Could not refresh: ' + x.message) }
   }, [])
   useEffect(() => {
@@ -163,6 +168,31 @@ function App() {
       <div>Responder: {a.status === 'ACKNOWLEDGED' ? 'acknowledged ' + when(a.updated_at) : 'NOT acknowledged'}</div>
       {a.latitude != null && <button onClick={() => setFocusSosId(a.id)}>Show on map</button>}
       <button onClick={() => run(() => api(`/sos/${a.id}/${a.status === 'ACKNOWLEDGED' ? 'resolve' : 'acknowledge'}`, 'POST'))}>{a.status === 'ACKNOWLEDGED' ? 'Resolve' : 'Acknowledge'}</button></article>)}
+    <h2>Community Emergency Response</h2>
+    <p>
+      Push service: <b>{data.community.push_configured ? 'Firebase Admin configured' : 'Credentials not configured on server'}</b>
+      {' · '}
+      <button onClick={() => run(() => api('/community/admin/dispatch-retries', 'POST'))}>Retry pending pushes</button>
+    </p>
+    <h3>Active Community Events ({data.community.active_events.length})</h3>
+    {data.community.active_events.length === 0 ? <p>No active community emergency events.</p> : data.community.active_events.map(ev => (
+      <article key={ev.event_id}>
+        <b>{ev.sender_name || ev.sos_id} · {ev.category} · {ev.lifecycle_status}</b> (SOS status: {ev.sos_status})
+        <div>Location: {ev.latitude == null ? 'not provided' : `${ev.latitude.toFixed(6)}, ${ev.longitude.toFixed(6)}`}</div>
+        <div>Eligible nearby users: {ev.eligible_count} · Attempts: {ev.notification_attempts} · Sent: {ev.sent_count} · Confirmed: {ev.confirmed_delivery_count} · Responders accepted: {ev.accepted_responders_count}</div>
+        <div>Created: {when(ev.created_at)} · Updated: {when(ev.updated_at)} · Expires: {when(ev.expires_at)}</div>
+        {ev.latitude != null && <button onClick={() => setFocusSosId(ev.sos_id)}>Show on map</button>}
+        <button onClick={() => run(() => api(`/community/sos/${ev.sos_id}/resolve`, 'POST'))}>Resolve Emergency</button>
+      </article>
+    ))}
+    <h3>Resolved Community Emergencies ({data.community.resolved_events.length})</h3>
+    {data.community.resolved_events.slice(0, 20).map(ev => (
+      <article key={ev.event_id}>
+        <b>{ev.sender_name || ev.sos_id} · {ev.category} · {ev.lifecycle_status}</b>
+        <div>Eligible: {ev.eligible_count} · Sent: {ev.sent_count} · Confirmed: {ev.confirmed_delivery_count} · Responders: {ev.accepted_responders_count}</div>
+        <div>Created: {when(ev.created_at)} · Updated: {when(ev.updated_at)}</div>
+      </article>
+    ))}
   </main>
 }
 createRoot(document.getElementById('root')).render(<App />)

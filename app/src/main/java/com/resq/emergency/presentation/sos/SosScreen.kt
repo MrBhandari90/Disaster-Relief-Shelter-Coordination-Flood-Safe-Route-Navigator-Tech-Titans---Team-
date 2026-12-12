@@ -9,16 +9,55 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Phone
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -28,12 +67,27 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.resq.emergency.core.config.EmergencyConfig
+import com.resq.emergency.core.theme.ResQTheme
 import com.resq.emergency.core.theme.Spacing
-import com.resq.emergency.core.ui.InfoCard
+import com.resq.emergency.core.ui.Call112Button
+import com.resq.emergency.core.ui.EmptyStateCard
+import com.resq.emergency.core.ui.ResQSurfaceCard
 import com.resq.emergency.core.ui.ScreenColumn
+import com.resq.emergency.core.ui.SectionHeader
+import com.resq.emergency.core.ui.StateBanner
+import com.resq.emergency.core.ui.StatusBadge
+import com.resq.emergency.core.ui.StatusTone
+import com.resq.emergency.data.SosCreatorProgressOut
 import com.resq.emergency.data.User
 import com.resq.emergency.data.googleMapsUrl
-import com.resq.emergency.data.sos.*
+import com.resq.emergency.data.sos.Delivery
+import com.resq.emergency.data.sos.SmsEnvironmentStatus
+import com.resq.emergency.data.sos.SosEntity
+import com.resq.emergency.data.sos.SosMessageFormatter
+import com.resq.emergency.data.sos.SosRetryPolicy
+import com.resq.emergency.data.sos.SosTransmissionEntity
+import com.resq.emergency.data.sos.TransmissionChannel
+import com.resq.emergency.data.sos.TransmissionStatus
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,31 +102,48 @@ private fun Context.open(intent: Intent) {
     try { startActivity(intent) } catch (_: ActivityNotFoundException) { }
 }
 
-private fun time(ms: Long) = DateFormat.getDateTimeInstance().format(Date(ms))
+private fun time(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(ms))
 
 fun transmissionStatusLabel(status: String): String = when (status) {
-    TransmissionStatus.PENDING -> "Pending"
-    TransmissionStatus.SENDING -> "Sending"
+    TransmissionStatus.PENDING -> "Waiting for connection"
+    TransmissionStatus.SENDING -> "Sending emergency message"
     TransmissionStatus.SMS_SENT -> "SMS sent"
     TransmissionStatus.SMS_DELIVERED -> "SMS delivered"
-    TransmissionStatus.SERVER_RECEIVED -> "Server received"
+    TransmissionStatus.SERVER_RECEIVED -> "Request received by server"
     TransmissionStatus.RESPONDER_ACKNOWLEDGED -> "Responder acknowledged"
-    TransmissionStatus.FAILED -> "Failed"
+    TransmissionStatus.FAILED -> "Unable to send"
     else -> status
 }
 
+private fun transmissionTone(status: String): StatusTone = when (status) {
+    TransmissionStatus.SMS_DELIVERED,
+    TransmissionStatus.SERVER_RECEIVED,
+    TransmissionStatus.RESPONDER_ACKNOWLEDGED -> StatusTone.SAFE
+    TransmissionStatus.SMS_SENT,
+    TransmissionStatus.SENDING -> StatusTone.INFO
+    TransmissionStatus.PENDING -> StatusTone.WARNING
+    TransmissionStatus.FAILED -> StatusTone.DANGER
+    else -> StatusTone.NEUTRAL
+}
+
 fun deliveryLabel(e: SosEntity) = when (e.delivery) {
-    Delivery.RECEIVED -> "Server received"
-    Delivery.FAILED -> "Failed"
-    else -> "Pending"
+    Delivery.RECEIVED -> "Request received by server"
+    Delivery.FAILED -> "Unable to send"
+    else -> "Waiting for connection"
+}
+
+private fun deliveryTone(e: SosEntity): StatusTone = when (e.delivery) {
+    Delivery.RECEIVED -> StatusTone.SAFE
+    Delivery.FAILED -> StatusTone.DANGER
+    else -> StatusTone.WARNING
 }
 
 fun rescueLabel(status: String?) = when (status) {
-    "UNACKNOWLEDGED" -> "Not yet acknowledged by a responder"
-    "ACKNOWLEDGED" -> "Responder acknowledged (help is not guaranteed)"
-    "RESOLVED" -> "Marked resolved by a responder"
+    "UNACKNOWLEDGED" -> "Awaiting responder review"
+    "ACKNOWLEDGED" -> "Responder acknowledged (help dispatch not confirmed)"
+    "RESOLVED" -> "Marked resolved by responder"
     "CANCELLED" -> "Cancelled"
-    else -> "Not yet acknowledged by a responder"
+    else -> "Awaiting responder review"
 }
 
 fun smsText(e: SosEntity): String = SosMessageFormatter.format(
@@ -94,6 +165,7 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
     val transmissions by viewModel.transmissions.collectAsStateWithLifecycle()
     val contacts by viewModel.connectedContacts.collectAsStateWithLifecycle()
     val activeStatusId by viewModel.activeStatusSosId.collectAsStateWithLifecycle()
+    val communityProgress by viewModel.communityProgress.collectAsStateWithLifecycle()
 
     var showConfirmation by remember { mutableStateOf(false) }
     var confirmNotes by remember { mutableStateOf("") }
@@ -131,13 +203,20 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
     val activeSos = activeStatusId?.let { id -> alerts.firstOrNull { it.id == id } }
     if (activeSos != null) {
         val sosTransmissions = transmissions.filter { it.sosId == activeSos.id }
+        val serverId = activeSos.serverId
+        LaunchedEffect(serverId, activeSos.delivery) {
+            if (serverId != null && activeSos.delivery == Delivery.RECEIVED) {
+                viewModel.refreshCommunityProgress(serverId)
+            }
+        }
         SosDeliveryStatusScreen(
             sos = activeSos,
             transmissions = sosTransmissions,
-            formattedSms = viewModel.smsMessage(activeSos),
             smsGranted = smsGranted,
+            communityProgress = serverId?.let { communityProgress[it] },
             onRequestSmsPermission = { explainSms = true },
             onRetryTransmission = viewModel::retryTransmission,
+            onResolveEmergency = { serverId?.let(viewModel::resolveCommunitySos) },
             onRefresh = viewModel::refreshStatuses,
             onBack = { viewModel.openStatus(null) },
         )
@@ -163,20 +242,10 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
             },
         )
     } else {
-        ScreenColumn("SOS") {
-            Text(
-                "Hybrid SOS sends your location and details via SMS to ${EmergencyConfig.HELPLINE_NUMBER} and your " +
-                    "${contacts.size} connected contact(s), and syncs to the ResQ server when reachable.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Button(
-                onClick = {
-                    context.open(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${EmergencyConfig.OFFICIAL_EMERGENCY_NUMBER}")))
-                },
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Open dialer: call ${EmergencyConfig.OFFICIAL_EMERGENCY_NUMBER}") }
-            Text("Official emergency number. Opening the dialer does not place the call automatically.", style = MaterialTheme.typography.bodySmall)
+        ScreenColumn("Emergency SOS") {
+            Call112Button()
 
+            // Prominent Zero-Delay Emergency Trigger
             Button(
                 onClick = {
                     viewModel.preloadLastKnownIfPermitted()
@@ -185,108 +254,264 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
                     showConfirmation = true
                 },
                 enabled = form.valid && !form.sending,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
-            ) { Text("SEND SOS", style = MaterialTheme.typography.headlineMedium) }
-            if (form.sending) LinearProgressIndicator(Modifier.fillMaxWidth())
-            form.message?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-
-            InfoCard(
-                "Emergency SMS Targets",
-                "Helpline: ${EmergencyConfig.HELPLINE_NUMBER} (demo helpline)\n" +
-                    "Connected personal contacts: ${contacts.size}\n" +
-                    if (smsGranted) "Direct SMS permission: Granted" else "Direct SMS permission: Not granted (tap below to enable or use SMS app fallback)",
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ResQTheme.semantic.danger,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 104.dp)
+                    .semantics { contentDescription = "Send SOS emergency alert" },
             ) {
-                if (!smsGranted) {
-                    OutlinedButton(onClick = { explainSms = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Allow automatic SMS permission")
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = Spacing.s),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.m),
+                ) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.18f),
+                        modifier = Modifier.size(52.dp),
+                    ) {
+                        Icon(Icons.Rounded.Warning, contentDescription = null, modifier = Modifier.padding(12.dp))
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("SEND SOS", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "SMS to helpline & ${contacts.size} contact(s) + server sync",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f),
+                        )
                     }
                 }
             }
 
-            OutlinedTextField(
-                value = form.headcount, onValueChange = viewModel::setHeadcount,
-                label = { Text("People needing help") },
-                isError = parseSosHeadcount(form.headcount) == null,
-                supportingText = { if (parseSosHeadcount(form.headcount) == null) Text("Enter a whole number from 1 to 1000.") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SOS_CATEGORIES.forEach { (value, label) ->
-                    FilterChip(selected = form.category == value, onClick = { viewModel.setCategory(value) }, label = { Text(label) })
+            if (form.sending) {
+                StateBanner(tone = StatusTone.INFO, title = "Preparing SOS", message = "Sending emergency messages and alert…")
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            form.message?.let {
+                StateBanner(tone = StatusTone.DANGER, title = "SOS Notice", message = it)
+            }
+
+            // SMS & Recipients Card
+            ResQSurfaceCard(tone = if (smsGranted) StatusTone.SAFE else StatusTone.WARNING) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Alert Channels", style = MaterialTheme.typography.titleMedium)
+                    StatusBadge(
+                        label = if (smsGranted) "SMS Ready" else "Permission needed",
+                        tone = if (smsGranted) StatusTone.SAFE else StatusTone.WARNING,
+                    )
+                }
+                Text(
+                    "Helpline: ${EmergencyConfig.HELPLINE_NUMBER}\nConnected personal contacts: ${contacts.size}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!smsGranted) {
+                    OutlinedButton(
+                        onClick = { explainSms = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Icon(Icons.Rounded.Phone, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("  Enable direct emergency SMS")
+                    }
                 }
             }
-            OutlinedTextField(
-                value = form.notes, onValueChange = viewModel::setNotes,
-                label = { Text("Emergency description (optional)") },
-                isError = form.notes.trim().length > MAX_NOTES,
-                supportingText = { Text("${form.notes.trim().length}/$MAX_NOTES. Included in SMS and server alert if entered.") },
-                minLines = 2, modifier = Modifier.fillMaxWidth(),
-            )
 
-            Text("Location", style = MaterialTheme.typography.titleMedium)
+            // Current / Last Known Location Card
             val fix = form.fix
-            if (fix != null) {
-                val age = System.currentTimeMillis() - fix.capturedAtMs
-                Text(
-                    String.format(Locale.US, "%.6f, %.6f", fix.latitude, fix.longitude) +
-                        (if (fix.isLastKnown) " (Last known)" else " (Current)") +
-                        (fix.accuracyM?.let { "\nAccuracy: within about ${it.toInt()} m" } ?: "\nAccuracy unknown") +
-                        "\nCaptured: ${time(fix.capturedAtMs)}" +
-                        "\nMap: ${googleMapsUrl(fix.latitude, fix.longitude)}" +
-                        if (age > STALE_LOCATION_MS) "\nThis position is old and may not match where you are now." else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            } else {
-                Text(form.locationMessage ?: "No location attached yet. ResQ will attempt a quick GPS fix when sending, or send without coordinates.")
+            ResQSurfaceCard(tone = if (fix != null) StatusTone.SAFE else StatusTone.NEUTRAL) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("GPS Coordinates", style = MaterialTheme.typography.titleMedium)
+                    StatusBadge(
+                        label = when {
+                            fix == null -> "Not attached"
+                            fix.isLastKnown -> "Last known"
+                            else -> "GPS fixed"
+                        },
+                        tone = when {
+                            fix == null -> StatusTone.NEUTRAL
+                            fix.isLastKnown -> StatusTone.WARNING
+                            else -> StatusTone.SAFE
+                        },
+                    )
+                }
+                if (fix != null) {
+                    val age = System.currentTimeMillis() - fix.capturedAtMs
+                    Text(
+                        String.format(Locale.US, "%.6f, %.6f", fix.latitude, fix.longitude) +
+                            (fix.accuracyM?.let { " (±${it.toInt()} m)" } ?: "") +
+                            "\nCaptured: ${time(fix.capturedAtMs)}" +
+                            if (age > STALE_LOCATION_MS) "\nWarning: older position; tap Update GPS if moving." else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        form.locationMessage
+                            ?: "No location attached yet. ResQ checks briefly for GPS when you send SOS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (form.locating) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                ) {
+                    OutlinedButton(
+                        enabled = !form.locating,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        onClick = {
+                            if (LOCATION_PERMISSIONS.any { context.granted(it) }) {
+                                viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
+                            } else explainLocation = true
+                        },
+                    ) {
+                        Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(if (fix == null) "  Get GPS" else "  Update GPS")
+                    }
+                    if (fix != null) {
+                        TextButton(
+                            onClick = viewModel::clearLocation,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text("Remove") }
+                    }
+                }
+                if (locationDenied) {
+                    TextButton(
+                        onClick = {
+                            context.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Open app settings") }
+                }
+                if (fix == null && form.locationMessage?.startsWith("No location") == true) {
+                    TextButton(
+                        onClick = { context.open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Open device location settings") }
+                }
             }
-            if (form.locating) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                OutlinedButton(enabled = !form.locating, onClick = {
-                    if (LOCATION_PERMISSIONS.any { context.granted(it) }) {
-                        viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
-                    } else explainLocation = true
-                }) { Text(if (fix == null) "Get GPS location" else "Update GPS") }
-                if (fix != null) TextButton(onClick = viewModel::clearLocation) { Text("Remove") }
-            }
-            if (locationDenied) TextButton(onClick = {
-                context.open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-            }) { Text("Open app settings") }
-            if (fix == null && form.locationMessage?.startsWith("No location") == true) TextButton(onClick = {
-                context.open(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-            }) { Text("Open location settings") }
 
-            HorizontalDivider()
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("SOS history", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(onClick = viewModel::refreshStatuses) { Text("Refresh") }
+            // Incident Details
+            ResQSurfaceCard {
+                Text("Situation Details (Optional)", style = MaterialTheme.typography.titleMedium)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.xs),
+                ) {
+                    SOS_CATEGORIES.forEach { (value, label) ->
+                        FilterChip(
+                            selected = form.category == value,
+                            onClick = { viewModel.setCategory(value) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = form.headcount,
+                    onValueChange = viewModel::setHeadcount,
+                    label = { Text("People needing help") },
+                    isError = parseSosHeadcount(form.headcount) == null,
+                    supportingText = {
+                        if (parseSosHeadcount(form.headcount) == null) Text("Enter a whole number from 1 to 1000.")
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = form.notes,
+                    onValueChange = viewModel::setNotes,
+                    label = { Text("Emergency description (optional)") },
+                    isError = form.notes.trim().length > MAX_NOTES,
+                    supportingText = {
+                        Text("${form.notes.trim().length}/$MAX_NOTES. Included in SMS and alert if filled.")
+                    },
+                    minLines = 2,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            if (alerts.isEmpty()) Text("No SOS alerts sent from this phone.")
+
+            // Recent SOS History
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Recent SOS Alerts", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                IconButton(onClick = viewModel::refreshStatuses, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = "Refresh SOS status")
+                }
+            }
+            if (alerts.isEmpty()) {
+                EmptyStateCard(
+                    icon = Icons.Rounded.CheckCircle,
+                    title = "No SOS alerts sent",
+                    description = "Sent and queued emergency requests from this device will appear here.",
+                )
+            }
             alerts.forEach { e ->
                 val txList = transmissions.filter { it.sosId == e.id }
-                val smsSummary = if (txList.isEmpty()) "" else {
-                    val smsRows = txList.filter { it.channel != TransmissionChannel.SERVER }
-                    val sentCount = smsRows.count {
-                        it.status == TransmissionStatus.SMS_SENT || it.status == TransmissionStatus.SMS_DELIVERED
-                    }
-                    "\nSMS: $sentCount/${smsRows.size} sent"
+                val smsRows = txList.filter { it.channel != TransmissionChannel.SERVER }
+                val sentCount = smsRows.count {
+                    it.status == TransmissionStatus.SMS_SENT || it.status == TransmissionStatus.SMS_DELIVERED
                 }
-                InfoCard(
-                    "${deliveryLabel(e)} · ${time(e.createdAtMs)}",
-                    listOfNotNull(
-                        "ID: ${e.id}",
-                        "${e.category.lowercase().replaceFirstChar { it.titlecase() }}, ${e.headcount} people",
-                        e.notes?.let { "Situation: $it" },
-                        if (e.latitude != null) {
-                            (if (e.locationIsLastKnown) "Last known location attached" else "Location attached")
-                        } else "Location unavailable",
-                        rescueLabel(e.rescueStatus) + smsSummary,
-                    ).joinToString("\n"),
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-                        Button(onClick = { viewModel.openStatus(e.id) }) { Text("Delivery status") }
+                val tone = deliveryTone(e)
+                ResQSurfaceCard(tone = tone) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${e.category.lowercase().replaceFirstChar { it.titlecase() }} · ${e.headcount} person(s)",
+                                style = MaterialTheme.typography.titleSmall,
+                            )
+                            Text(time(e.createdAtMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        StatusBadge(label = deliveryLabel(e), tone = tone)
+                    }
+                    e.notes?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    Text(
+                        listOfNotNull(
+                            if (e.latitude != null) {
+                                if (e.locationIsLastKnown) "Last known coordinates attached" else "GPS coordinates attached"
+                            } else "Coordinates unavailable",
+                            if (smsRows.isNotEmpty()) "SMS: $sentCount/${smsRows.size} sent" else null,
+                            rescueLabel(e.rescueStatus),
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+                    ) {
+                        Button(
+                            onClick = { viewModel.openStatus(e.id) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        ) { Text("Delivery status") }
                         if (e.delivery != Delivery.RECEIVED) {
-                            OutlinedButton(onClick = { viewModel.retry(e.id) }) { Text("Retry server") }
+                            OutlinedButton(
+                                onClick = { viewModel.retry(e.id) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) { Text("Retry") }
                         }
                     }
                 }
@@ -297,7 +522,7 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
     if (explainLocation) AlertDialog(
         onDismissRequest = { explainLocation = false },
         title = { Text("Attach your location?") },
-        text = { Text("ResQ reads your GPS/network location once for this SOS and includes it in SMS alerts and server requests.") },
+        text = { Text("ResQ reads your location once for this SOS alert and includes it in emergency SMS and alert requests.") },
         confirmButton = {
             TextButton(onClick = { explainLocation = false; locationPermission.launch(LOCATION_PERMISSIONS) }) { Text("Continue") }
         },
@@ -306,11 +531,11 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
 
     if (explainSms) AlertDialog(
         onDismissRequest = { explainSms = false },
-        title = { Text("Allow SMS sending?") },
+        title = { Text("Allow emergency SMS?") },
         text = {
             Text(
-                "ResQ uses SMS permission only when you activate SOS, to automatically send your location and details to " +
-                    "${EmergencyConfig.HELPLINE_NUMBER} and your connected emergency contacts even when internet is unavailable.",
+                "Used only when you send SOS, to text your location directly to ${EmergencyConfig.HELPLINE_NUMBER} " +
+                    "and your connected contacts even without internet.",
             )
         },
         confirmButton = {
@@ -337,32 +562,52 @@ private fun SosConfirmationScreen(
     onCancel: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.m),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.m),
     ) {
-        Text("Confirm Emergency SOS", style = MaterialTheme.typography.headlineMedium, color = Color(0xFFC62828))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
+            Icon(Icons.Rounded.Warning, contentDescription = null, tint = ResQTheme.semantic.danger, modifier = Modifier.size(28.dp))
+            Text(
+                "Confirm Emergency SOS",
+                style = MaterialTheme.typography.headlineMedium,
+                color = ResQTheme.semantic.danger,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
         Text(
-            "Review your details and confirm below to trigger emergency SMS alerts and server notification immediately.",
+            "Verify your recipients and location below, check confirmation, and tap Send SOS Now.",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         val locSummary = form.fix?.let {
-            val kind = if (it.isLastKnown) "Last known location" else "Current location"
+            val kind = if (it.isLastKnown) "Last known coordinates" else "Current GPS coordinates"
             String.format(Locale.US, "%s: %.6f, %.6f\nCaptured: %s", kind, it.latitude, it.longitude, time(it.capturedAtMs))
-        } ?: "No GPS fix cached yet — ResQ will check briefly for GPS/last known location on send, or send without coordinates."
-        InfoCard("Location", locSummary)
+        } ?: "No GPS fix cached yet. ResQ will attempt a quick fix before sending."
 
-        InfoCard(
-            "Recipients",
-            "Helpline (SMS): ${EmergencyConfig.HELPLINE_NUMBER}\n" +
-                "Connected emergency contacts (SMS): $contactsCount\n" +
-                "ResQ Backend Server: Synced if reachable\n" +
-                if (!smsEnv.canSendDirectly) "Direct SMS notice: ${smsEnv.reason} (you can still send to server and use SMS composer fallback)" else "Direct SMS ready",
-        ) {
+        ResQSurfaceCard(tone = if (form.fix != null) StatusTone.SAFE else StatusTone.WARNING) {
+            Text("Location to Share", style = MaterialTheme.typography.titleSmall)
+            Text(locSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        ResQSurfaceCard {
+            Text("Emergency Recipients", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "• Rescue Helpline SMS: ${EmergencyConfig.HELPLINE_NUMBER}\n" +
+                    "• Connected personal contacts: $contactsCount\n" +
+                    "• Response team server: Synced when online\n" +
+                    if (!smsEnv.canSendDirectly) "Notice: ${smsEnv.reason}. SMS app fallback remains available." else "Direct SMS sending ready",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (!smsGranted) {
-                OutlinedButton(onClick = onRequestSmsPermission, modifier = Modifier.fillMaxWidth()) {
-                    Text("Grant SMS permission first")
-                }
+                OutlinedButton(
+                    onClick = onRequestSmsPermission,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Allow direct SMS first") }
             }
         }
 
@@ -370,12 +615,22 @@ private fun SosConfirmationScreen(
             value = notes,
             onValueChange = onNotesChange,
             label = { Text("Emergency description (optional)") },
-            supportingText = { Text("Optional — leave empty to send SOS immediately.") },
+            supportingText = { Text("Leave blank to send immediately.") },
             minLines = 2,
+            shape = MaterialTheme.shapes.small,
             modifier = Modifier.fillMaxWidth(),
         )
 
-        Card(Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { onConfirmedChange(!confirmed) },
+            shape = MaterialTheme.shapes.medium,
+            color = if (confirmed) ResQTheme.semantic.dangerContainer else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (confirmed) ResQTheme.semantic.danger else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(Spacing.m),
                 verticalAlignment = Alignment.CenterVertically,
@@ -383,7 +638,7 @@ private fun SosConfirmationScreen(
             ) {
                 Checkbox(checked = confirmed, onCheckedChange = onConfirmedChange)
                 Text(
-                    "I confirm I need emergency assistance and want to send SOS alerts now.",
+                    "I confirm I need emergency help and want to transmit this SOS alert now.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -392,14 +647,20 @@ private fun SosConfirmationScreen(
         Button(
             onClick = onSendNow,
             enabled = confirmed && notes.trim().length <= MAX_NOTES && !form.sending,
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828), contentColor = Color.White),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ResQTheme.semantic.danger,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
+            shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
         ) {
-            Text("Send SOS Now", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(20.dp))
+            Text("  SEND SOS NOW", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
-        OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) {
-            Text("Cancel")
-        }
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Cancel") }
     }
 }
 
@@ -407,10 +668,11 @@ private fun SosConfirmationScreen(
 private fun SosDeliveryStatusScreen(
     sos: SosEntity,
     transmissions: List<SosTransmissionEntity>,
-    formattedSms: String,
     smsGranted: Boolean,
+    communityProgress: SosCreatorProgressOut?,
     onRequestSmsPermission: () -> Unit,
     onRetryTransmission: (String) -> Unit,
+    onResolveEmergency: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -418,51 +680,71 @@ private fun SosDeliveryStatusScreen(
     val helplineTx = transmissions.firstOrNull { it.channel == TransmissionChannel.SMS_HELPLINE }
     val contactTxs = transmissions.filter { it.channel == TransmissionChannel.SMS_CONTACT }
     val serverTx = transmissions.firstOrNull { it.channel == TransmissionChannel.SERVER }
+    val formattedSms = remember(sos) { smsText(sos) }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.m),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(Spacing.m),
         verticalArrangement = Arrangement.spacedBy(Spacing.m),
     ) {
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("SOS Delivery Status", style = MaterialTheme.typography.headlineMedium)
-            TextButton(onClick = onRefresh) { Text("Refresh") }
-        }
-
-        InfoCard(
-            "SOS Request",
-            listOfNotNull(
-                "SOS ID: ${sos.id}",
-                "Description: ${sos.notes ?: "None provided"}",
-                if (sos.latitude != null && sos.longitude != null) {
-                    val kind = if (sos.locationIsLastKnown) "Last known location" else "Location"
-                    String.format(Locale.US, "%s: %.6f, %.6f", kind, sos.latitude, sos.longitude) +
-                        (sos.capturedAtMs?.let { "\nCaptured: ${time(it)}" } ?: "") +
-                        "\nMap: ${googleMapsUrl(sos.latitude, sos.longitude)}"
-                } else "Location: Unavailable",
-                "Created: ${time(sos.createdAtMs)}",
-            ).joinToString("\n"),
-        )
-
-        if (!smsGranted) {
-            InfoCard(
-                "SMS Permission Required for Automatic Sending",
-                "Direct SMS sending is blocked until SMS permission is allowed. You can grant permission or use \"Send via SMS app\" below.",
-            ) {
-                Button(onClick = onRequestSmsPermission, modifier = Modifier.fillMaxWidth()) {
-                    Text("Allow SMS permission")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to SOS")
                 }
+                Text("SOS Delivery Status", style = MaterialTheme.typography.titleLarge)
+            }
+            IconButton(onClick = onRefresh, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh status")
             }
         }
 
-        Text("Helpline SMS", style = MaterialTheme.typography.titleMedium)
+        ResQSurfaceCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Emergency Alert Summary", style = MaterialTheme.typography.titleMedium)
+                StatusBadge(label = deliveryLabel(sos), tone = deliveryTone(sos))
+            }
+            Text(
+                listOfNotNull(
+                    "Created: ${time(sos.createdAtMs)}",
+                    sos.notes?.let { "Situation: $it" } ?: "Situation: Not specified",
+                    if (sos.latitude != null && sos.longitude != null) {
+                        val kind = if (sos.locationIsLastKnown) "Last known position" else "GPS position"
+                        String.format(Locale.US, "%s: %.5f, %.5f", kind, sos.latitude, sos.longitude) +
+                            (sos.capturedAtMs?.let { " (${time(it)})" } ?: "") +
+                            "\nMap link: ${googleMapsUrl(sos.latitude, sos.longitude)}"
+                    } else "Location: Unavailable",
+                    "Ref: ${sos.id.take(8)}",
+                ).joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (!smsGranted) {
+            StateBanner(
+                tone = StatusTone.WARNING,
+                title = "Direct SMS permission blocked",
+                message = "Allow SMS permission for automatic sending, or send manually using your SMS app below.",
+                actionLabel = "Allow SMS",
+                onAction = onRequestSmsPermission,
+            )
+        }
+
+        SectionHeader("Helpline SMS")
         if (helplineTx != null) {
             TransmissionCard(
                 tx = helplineTx,
-                fallbackMessage = formattedSms,
                 onRetry = { onRetryTransmission(helplineTx.id) },
                 onOpenComposer = { phone ->
                     context.open(
@@ -472,20 +754,24 @@ private fun SosDeliveryStatusScreen(
                 },
             )
         } else {
-            Text("No helpline SMS record.")
+            EmptyStateCard(
+                icon = Icons.Rounded.Phone,
+                title = "No helpline record",
+                description = "No SMS transmission was scheduled for the helpline.",
+            )
         }
 
-        Text("Connected Contacts SMS (${contactTxs.size})", style = MaterialTheme.typography.titleMedium)
+        SectionHeader("Connected Contacts (${contactTxs.size})")
         if (contactTxs.isEmpty()) {
-            InfoCard(
-                "No personal contacts connected",
-                "Add emergency contacts under Profile -> Connected Contacts to notify them automatically.",
+            EmptyStateCard(
+                icon = Icons.Rounded.Phone,
+                title = "No connected contacts",
+                description = "Add trusted people under Profile -> Connected Contacts so future SOS alerts text them automatically.",
             )
         } else {
             contactTxs.forEach { tx ->
                 TransmissionCard(
                     tx = tx,
-                    fallbackMessage = formattedSms,
                     onRetry = { onRetryTransmission(tx.id) },
                     onOpenComposer = { phone ->
                         context.open(
@@ -497,60 +783,148 @@ private fun SosDeliveryStatusScreen(
             }
         }
 
-        Text("Backend Server & Responder Status", style = MaterialTheme.typography.titleMedium)
-        val serverStatusText = serverTx?.let { transmissionStatusLabel(it.status) } ?: deliveryLabel(sos)
-        InfoCard(
-            "Server synchronization: $serverStatusText",
-            listOfNotNull(
-                "Responder status: ${rescueLabel(sos.rescueStatus)}",
-                if (serverTx?.status == TransmissionStatus.SERVER_RECEIVED) {
-                    "Note: Server receipt means the alert is stored; it is NOT acknowledged until a responder accepts it."
-                } else null,
-                serverTx?.lastError?.let { "Detail: $it" } ?: sos.lastError?.let { "Detail: $it" },
-            ).joinToString("\n"),
-        ) {
+        SectionHeader("Server & Responder Status")
+        val serverStatusCode = serverTx?.status ?: if (sos.delivery == Delivery.RECEIVED) TransmissionStatus.SERVER_RECEIVED else Delivery.PENDING
+        val serverLabel = serverTx?.let { transmissionStatusLabel(it.status) } ?: deliveryLabel(sos)
+        ResQSurfaceCard(tone = transmissionTone(serverStatusCode)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Server Sync", style = MaterialTheme.typography.titleSmall)
+                StatusBadge(label = serverLabel, tone = transmissionTone(serverStatusCode))
+            }
+            Text(
+                listOfNotNull(
+                    "Responder: ${rescueLabel(sos.rescueStatus)}",
+                    if (serverTx?.status == TransmissionStatus.SERVER_RECEIVED) {
+                        "Alert stored on server. Acknowledgement updates once a responder accepts your request."
+                    } else null,
+                    if (serverTx?.lastError != null || sos.lastError != null) {
+                        "Sync pending retry when connection stabilizes."
+                    } else null,
+                ).joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (serverTx != null &&
                 serverTx.status != TransmissionStatus.SERVER_RECEIVED &&
                 serverTx.status != TransmissionStatus.RESPONDER_ACKNOWLEDGED
             ) {
-                OutlinedButton(onClick = { onRetryTransmission(serverTx.id) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Retry server sync")
+                OutlinedButton(
+                    onClick = { onRetryTransmission(serverTx.id) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Retry sync now") }
+            }
+        }
+
+        if (sos.delivery == Delivery.RECEIVED && communityProgress != null) {
+            SectionHeader("Nearby Community Response")
+            val msg = when (communityProgress.lifecycleStatus) {
+                "SOS_RECEIVED" ->
+                    if (communityProgress.eligibleCount == 0) "Your SOS request has been received. No nearby responders have been identified yet."
+                    else "Your SOS request has been received. Preparing nearby alerts."
+                "NEARBY_USERS_NOTIFIED" ->
+                    if (communityProgress.acceptedRespondersCount == 0) "Nearby users are being notified. Waiting for a responder."
+                    else "Nearby users have been notified."
+                "ASSISTANCE_OFFERED" ->
+                    if (communityProgress.acceptedRespondersCount > 1) "${communityProgress.acceptedRespondersCount} nearby users have offered assistance."
+                    else "A nearby user has offered assistance."
+                "RESPONDER_EN_ROUTE" -> "Your responder is on the way."
+                "RESPONDER_ARRIVED" -> "A volunteer responder has arrived near your location."
+                "ASSISTANCE_CANCELLED" -> "Community assistance was cancelled."
+                "EMERGENCY_RESOLVED" -> "Emergency marked resolved."
+                else -> "Community response active."
+            }
+            val tone = when (communityProgress.lifecycleStatus) {
+                "ASSISTANCE_OFFERED", "RESPONDER_EN_ROUTE", "RESPONDER_ARRIVED" -> StatusTone.SAFE
+                "EMERGENCY_RESOLVED" -> StatusTone.NEUTRAL
+                else -> StatusTone.INFO
+            }
+            ResQSurfaceCard(tone = tone) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Community Rescue Status", style = MaterialTheme.typography.titleSmall)
+                    StatusBadge(
+                        communityProgress.lifecycleStatus.replace('_', ' '),
+                        tone,
+                    )
+                }
+                Text(msg, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    listOfNotNull(
+                        "Eligible nearby users: ${communityProgress.eligibleCount}",
+                        "Notification attempts: ${communityProgress.notificationAttempts} · Sent: ${communityProgress.sentCount} · Confirmed: ${communityProgress.confirmedDeliveryCount}",
+                        "Volunteer responders offering help: ${communityProgress.acceptedRespondersCount}",
+                    ).joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                communityProgress.responders.forEach { r ->
+                    Text(
+                        "• ${r.responderName} (${r.status.lowercase().replace('_', ' ')}) — ${r.verificationNote}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (communityProgress.lifecycleStatus != "EMERGENCY_RESOLVED") {
+                    OutlinedButton(
+                        onClick = onResolveEmergency,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("Confirm emergency resolved") }
                 }
             }
         }
 
-        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) {
-            Text("Back to SOS")
-        }
+        OutlinedButton(
+            onClick = onBack,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Back to SOS") }
     }
 }
 
 @Composable
 private fun TransmissionCard(
     tx: SosTransmissionEntity,
-    fallbackMessage: String,
     onRetry: () -> Unit,
     onOpenComposer: (String) -> Unit,
 ) {
     val label = transmissionStatusLabel(tx.status)
+    val tone = transmissionTone(tx.status)
     val isTerminal = SosRetryPolicy.isTerminalSms(tx.status)
-    val details = listOfNotNull(
-        tx.recipientPhone?.let { "Number: $it" },
-        "Status: $label",
-        if (tx.status == TransmissionStatus.SMS_SENT) "Handed to carrier; delivery receipt not yet confirmed." else null,
-        if (tx.status == TransmissionStatus.SENDING) "Sending via carrier; awaiting confirmation." else null,
-        tx.lastError?.let { "Info: $it" },
-        "Updated: ${time(tx.updatedAtMs)}",
-    ).joinToString("\n")
-    InfoCard(tx.recipientName, details) {
+    ResQSurfaceCard(tone = tone) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tx.recipientName, style = MaterialTheme.typography.titleSmall)
+                tx.recipientPhone?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            StatusBadge(label = label, tone = tone)
+        }
+        val subDetail = listOfNotNull(
+            if (tx.status == TransmissionStatus.SMS_SENT) "Sent to carrier; awaiting delivery confirmation." else null,
+            if (tx.status == TransmissionStatus.SENDING) "Sending emergency SMS…" else null,
+            if (tx.status == TransmissionStatus.FAILED) "Automatic SMS could not complete. Try again or send via SMS app." else null,
+            "Updated ${time(tx.updatedAtMs)}",
+        ).joinToString(" · ")
+        Text(subDetail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
             if (!isTerminal) {
-                OutlinedButton(onClick = onRetry) { Text("Retry SMS") }
+                OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry SMS") }
             }
             tx.recipientPhone?.let { phone ->
-                OutlinedButton(onClick = { onOpenComposer(phone) }) {
-                    Text("Send via SMS app")
-                }
+                OutlinedButton(
+                    onClick = { onOpenComposer(phone) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text("Send via SMS app") }
             }
         }
     }

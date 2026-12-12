@@ -227,3 +227,123 @@ class SosEvent(Base):
     actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     note: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class CommunityLifecycleStatus(str, enum.Enum):
+    SOS_RECEIVED = "SOS_RECEIVED"
+    NEARBY_USERS_NOTIFIED = "NEARBY_USERS_NOTIFIED"
+    ASSISTANCE_OFFERED = "ASSISTANCE_OFFERED"
+    RESPONDER_EN_ROUTE = "RESPONDER_EN_ROUTE"
+    RESPONDER_ARRIVED = "RESPONDER_ARRIVED"
+    ASSISTANCE_CANCELLED = "ASSISTANCE_CANCELLED"
+    EMERGENCY_RESOLVED = "EMERGENCY_RESOLVED"
+
+
+class NotificationDeliveryStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    SENT = "SENT"
+    CONFIRMED_DELIVERED = "CONFIRMED_DELIVERED"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
+
+
+class ResponderAssignmentStatus(str, enum.Enum):
+    ACCEPTED = "ACCEPTED"
+    EN_ROUTE = "EN_ROUTE"
+    ARRIVED = "ARRIVED"
+    UNABLE_TO_ASSIST = "UNABLE_TO_ASSIST"
+    CANCELLED = "CANCELLED"
+
+
+class UserAvailability(Base):
+    """Voluntary nearby emergency availability, recent position, and push registration token."""
+
+    __tablename__ = "user_availability"
+    __table_args__ = (
+        CheckConstraint("latitude IS NULL OR latitude BETWEEN -90 AND 90"),
+        CheckConstraint("longitude IS NULL OR longitude BETWEEN -180 AND 180"),
+        CheckConstraint("(latitude IS NULL) = (longitude IS NULL)"),
+        Index("ix_user_avail_eligible", "alerts_enabled", "location_updated_at"),
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    alerts_enabled: Mapped[bool] = mapped_column(default=False)
+    available_to_assist: Mapped[bool] = mapped_column(default=False)
+    latitude: Mapped[float | None]
+    longitude: Mapped[float | None]
+    accuracy_m: Mapped[float | None]
+    location_updated_at: Mapped[datetime | None]
+    fcm_token: Mapped[str | None] = mapped_column(String(512))
+    token_updated_at: Mapped[datetime | None]
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class SosCommunityEvent(Base):
+    """One community response record per stored SOS alert (unique sos_id prevents duplicates)."""
+
+    __tablename__ = "sos_community_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    sos_id: Mapped[str] = mapped_column(ForeignKey("sos_alerts.id"), unique=True, index=True)
+    lifecycle_status: Mapped[CommunityLifecycleStatus] = mapped_column(
+        default=CommunityLifecycleStatus.SOS_RECEIVED
+    )
+    eligible_count: Mapped[int] = mapped_column(default=0)
+    notification_attempts: Mapped[int] = mapped_column(default=0)
+    accepted_count: Mapped[int] = mapped_column(default=0)
+    expires_at: Mapped[datetime]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class EmergencyNotification(Base):
+    """Persistent push notification attempt/delivery log per nearby recipient."""
+
+    __tablename__ = "emergency_notifications"
+    __table_args__ = (
+        UniqueConstraint("event_id", "recipient_user_id"),
+        Index("ix_emergency_notif_recipient_status", "recipient_user_id", "status"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    event_id: Mapped[str] = mapped_column(ForeignKey("sos_community_events.id"), index=True)
+    sos_id: Mapped[str] = mapped_column(ForeignKey("sos_alerts.id"), index=True)
+    recipient_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    distance_km: Mapped[float]
+    status: Mapped[NotificationDeliveryStatus] = mapped_column(
+        default=NotificationDeliveryStatus.PENDING
+    )
+    attempts: Mapped[int] = mapped_column(default=0)
+    provider_message_id: Mapped[str | None] = mapped_column(String(256))
+    last_error: Mapped[str | None] = mapped_column(String(500))
+    confirmed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class EmergencyResponder(Base):
+    """Community volunteer responder assignment (distinct from verified professionals)."""
+
+    __tablename__ = "emergency_responders"
+    __table_args__ = (UniqueConstraint("event_id", "responder_user_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    event_id: Mapped[str] = mapped_column(ForeignKey("sos_community_events.id"), index=True)
+    sos_id: Mapped[str] = mapped_column(ForeignKey("sos_alerts.id"), index=True)
+    responder_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    responder_name: Mapped[str] = mapped_column(String(100))
+    status: Mapped[ResponderAssignmentStatus] = mapped_column(
+        default=ResponderAssignmentStatus.ACCEPTED
+    )
+    distance_km: Mapped[float | None]
+    accepted_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class CommunityStatusHistory(Base):
+    """Append-only lifecycle audit trail for a community emergency event."""
+
+    __tablename__ = "community_status_history"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    event_id: Mapped[str] = mapped_column(ForeignKey("sos_community_events.id"), index=True)
+    from_status: Mapped[CommunityLifecycleStatus | None]
+    to_status: Mapped[CommunityLifecycleStatus]
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(default=now)

@@ -4,17 +4,52 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Place
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.resq.emergency.core.theme.Spacing
-import com.resq.emergency.core.ui.InfoCard
+import com.resq.emergency.core.ui.EmptyStateCard
+import com.resq.emergency.core.ui.ResQSurfaceCard
 import com.resq.emergency.core.ui.ScreenColumn
+import com.resq.emergency.core.ui.SectionHeader
+import com.resq.emergency.core.ui.StateBanner
+import com.resq.emergency.core.ui.StatusBadge
+import com.resq.emergency.core.ui.StatusTone
 import com.resq.emergency.data.Hazard
 import com.resq.emergency.data.sos.Delivery
 import java.text.DateFormat
@@ -32,9 +67,15 @@ fun Hazard.details(): String = listOfNotNull(
     "${severityLabel(severity)} severity · ${statusLabel(status)}",
     description,
     "Reported: ${utc(createdAt)}",
-    if (status == "VERIFIED") expiresAt?.let { "Verified information valid until: ${utc(it)}" } else null,
-    reviewReason?.let { "Reviewer note: $it" },
+    if (status == "VERIFIED") expiresAt?.let { "Verified until: ${utc(it)}" } else null,
+    reviewReason?.let { "Note: $it" },
 ).joinToString("\n")
+
+private fun hazardStatusTone(status: String): StatusTone = when (status) {
+    "VERIFIED" -> StatusTone.DANGER
+    "PENDING" -> StatusTone.WARNING
+    else -> StatusTone.NEUTRAL
+}
 
 @Composable
 fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
@@ -43,7 +84,6 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
     val history by viewModel.history.collectAsStateWithLifecycle()
     val queued by viewModel.queued.collectAsStateWithLifecycle()
     var askLocation by remember { mutableStateOf(false) }
-    var denied by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.loadHistory() }
 
@@ -51,111 +91,207 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            denied = false
             viewModel.useCurrentLocation()
         } else {
-            denied = true
             viewModel.fail("Precise location permission was denied. You can still choose the position on the map.")
         }
     }
 
-    ScreenColumn("Report a hazard") {
-        Text(
-            "Reports are reviewed before they are used for routing. In an emergency, call your local " +
-                "emergency number: this form does not alert responders.",
-            style = MaterialTheme.typography.bodyMedium,
+    ScreenColumn("Report a Hazard") {
+        StateBanner(
+            tone = StatusTone.INFO,
+            title = "Reviewed before routing",
+            message = "Hazard reports are verified before affecting routes. In immediate danger, use SOS or call 112.",
         )
 
-        form.result?.let { InfoCard("Your report", it) }
-
-        Text("Category", style = MaterialTheme.typography.titleMedium)
-        Chips(CATEGORIES, form.category, viewModel::setCategory)
-        Text("Severity", style = MaterialTheme.typography.titleMedium)
-        Chips(SEVERITIES, form.severity, viewModel::setSeverity)
-
-        val tooLong = form.descriptionLength > MAX_DESCRIPTION
-        OutlinedTextField(
-            value = form.description,
-            onValueChange = viewModel::setDescription,
-            label = { Text("Description") },
-            isError = tooLong || (form.description.isNotEmpty() && !form.descriptionValid),
-            supportingText = {
-                Text(
-                    when {
-                        tooLong -> "Too long: ${form.descriptionLength}/$MAX_DESCRIPTION characters."
-                        form.description.isNotEmpty() && !form.descriptionValid ->
-                            "Enter at least $MIN_DESCRIPTION characters."
-                        else -> "${form.descriptionLength}/$MAX_DESCRIPTION. Do not include personal details."
-                    },
-                )
-            },
-            minLines = 3,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Text("Location", style = MaterialTheme.typography.titleMedium)
-        val place = form.place
-        Text(
-            when {
-                form.locating -> "Finding your location…"
-                place == null -> "No location chosen yet."
-                place.fromGps -> "Your current location" +
-                    (place.accuracyM?.let { " (within about $it m)" } ?: "") + ": " +
-                    String.format(Locale.US, "%.5f, %.5f", place.latitude, place.longitude)
-                else -> "Pin placed on the map: " + String.format(Locale.US, "%.5f, %.5f", place.latitude, place.longitude)
-            },
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            OutlinedButton(enabled = !form.locating && !form.submitting, onClick = {
-                val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
-                    PackageManager.PERMISSION_GRANTED
-                if (fine) viewModel.useCurrentLocation() else askLocation = true
-            }) { Text("Use my location") }
-            OutlinedButton(enabled = !form.submitting, onClick = {
-                viewModel.startPin()
-                onPickOnMap()
-            }) { Text("Choose on map") }
+        form.result?.let {
+            StateBanner(tone = StatusTone.SAFE, title = "Report submitted", message = it)
         }
-        if (form.locating) LinearProgressIndicator(Modifier.fillMaxWidth())
 
-        form.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        ResQSurfaceCard {
+            Text("Hazard Type", style = MaterialTheme.typography.titleMedium)
+            Chips(CATEGORIES, form.category, viewModel::setCategory)
 
-        Button(enabled = form.canSubmit, onClick = viewModel::submit, modifier = Modifier.fillMaxWidth()) {
-            Text(if (form.submitting) "Submitting…" else "Submit report")
+            Text("Severity", style = MaterialTheme.typography.titleMedium)
+            Chips(SEVERITIES, form.severity, viewModel::setSeverity)
+
+            val tooLong = form.descriptionLength > MAX_DESCRIPTION
+            OutlinedTextField(
+                value = form.description,
+                onValueChange = viewModel::setDescription,
+                label = { Text("What did you observe?") },
+                isError = tooLong || (form.description.isNotEmpty() && !form.descriptionValid),
+                supportingText = {
+                    Text(
+                        when {
+                            tooLong -> "Too long: ${form.descriptionLength}/$MAX_DESCRIPTION characters."
+                            form.description.isNotEmpty() && !form.descriptionValid ->
+                                "Enter at least $MIN_DESCRIPTION characters."
+                            else -> "${form.descriptionLength}/$MAX_DESCRIPTION characters. Avoid personal info."
+                        },
+                    )
+                },
+                minLines = 3,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        ResQSurfaceCard {
+            Text("Hazard Location", style = MaterialTheme.typography.titleMedium)
+            val place = form.place
+            Text(
+                when {
+                    form.locating -> "Determining current location…"
+                    place == null -> "Choose GPS or tap the map to mark the hazard."
+                    place.fromGps -> "Current GPS" +
+                        (place.accuracyM?.let { " (~$it m accuracy)" } ?: "") + ": " +
+                        String.format(Locale.US, "%.5f, %.5f", place.latitude, place.longitude)
+                    else -> "Map pin: " + String.format(Locale.US, "%.5f, %.5f", place.latitude, place.longitude)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (form.locating) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                OutlinedButton(
+                    enabled = !form.locating && !form.submitting,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    onClick = {
+                        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                            PackageManager.PERMISSION_GRANTED
+                        if (fine) viewModel.useCurrentLocation() else askLocation = true
+                    },
+                ) {
+                    Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("  Use GPS")
+                }
+                OutlinedButton(
+                    enabled = !form.submitting,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    onClick = {
+                        viewModel.startPin()
+                        onPickOnMap()
+                    },
+                ) {
+                    Icon(Icons.Rounded.Place, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("  Pick on map")
+                }
+            }
+        }
+
+        form.error?.let {
+            StateBanner(tone = StatusTone.DANGER, title = "Cannot submit report", message = it)
+        }
+
+        Button(
+            enabled = form.canSubmit,
+            onClick = viewModel::submit,
+            shape = MaterialTheme.shapes.medium,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(if (form.submitting) "  Submitting report…" else "  Submit hazard report")
         }
         if (form.submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
 
         val unsent = queued.filter { it.delivery != Delivery.RECEIVED }
-        if (unsent.isNotEmpty()) Text("Not yet received (${unsent.size})", style = MaterialTheme.typography.titleMedium)
-        unsent.forEach { item ->
-            InfoCard(
-                categoryLabel(item.category) + " · " +
-                    if (item.delivery == Delivery.FAILED) "Refused by server" else "Saved locally — not sent",
-                listOfNotNull(
-                    item.description,
-                    "Observed: " + DateFormat.getDateTimeInstance().format(Date(item.observedAtMs)),
-                    item.lastError?.let { "Last attempt: $it" },
-                ).joinToString("\n"),
-            )
-            OutlinedButton(onClick = { viewModel.retry(item.id) }) { Text("Retry now") }
+        if (unsent.isNotEmpty()) {
+            SectionHeader("Waiting to Send (${unsent.size})")
+            unsent.forEach { item ->
+                val isFailed = item.delivery == Delivery.FAILED
+                ResQSurfaceCard(tone = if (isFailed) StatusTone.DANGER else StatusTone.WARNING) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(categoryLabel(item.category), style = MaterialTheme.typography.titleSmall)
+                        StatusBadge(
+                            label = if (isFailed) "Unable to send" else "Saved offline",
+                            tone = if (isFailed) StatusTone.DANGER else StatusTone.WARNING,
+                        )
+                    }
+                    Text(item.description, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Observed ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(item.observedAtMs))}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.retry(item.id) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Retry now") }
+                }
+            }
         }
 
-        HorizontalDivider()
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            Text("Your reports", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = viewModel::loadHistory, enabled = !history.loading) { Text("Refresh") }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Your Reports", style = MaterialTheme.typography.titleMedium)
+            IconButton(
+                onClick = viewModel::loadHistory,
+                enabled = !history.loading,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh reports")
+            }
         }
         if (history.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        history.error?.let { Text("Could not load your reports. $it", color = MaterialTheme.colorScheme.error) }
-        if (history.loaded && history.items.isEmpty() && history.error == null) Text("You have not submitted any reports.")
-        history.items.forEach { InfoCard(categoryLabel(it.category), it.details()) }
+        history.error?.let {
+            StateBanner(
+                tone = StatusTone.WARNING,
+                title = "Could not load past reports",
+                message = "Try refreshing when connected.",
+                actionLabel = "Retry",
+                onAction = viewModel::loadHistory,
+            )
+        }
+        if (history.loaded && history.items.isEmpty() && history.error == null) {
+            EmptyStateCard(
+                icon = Icons.Rounded.Info,
+                title = "No reports yet",
+                description = "Hazard reports you submit from this account appear here.",
+            )
+        }
+        history.items.forEach { item ->
+            ResQSurfaceCard(tone = hazardStatusTone(item.status)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(categoryLabel(item.category), style = MaterialTheme.typography.titleSmall)
+                    StatusBadge(
+                        label = statusLabel(item.status),
+                        tone = hazardStatusTone(item.status),
+                    )
+                }
+                Text(item.description, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    listOfNotNull(
+                        "${severityLabel(item.severity)} severity",
+                        "Reported ${utc(item.createdAt)}",
+                        item.reviewReason?.let { "Note: $it" },
+                    ).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 
     if (askLocation) AlertDialog(
         onDismissRequest = { askLocation = false },
         title = { Text("Use your location?") },
-        text = { Text("Your precise location is used once, to place this report, and is sent to the ResQ server only when you submit it.") },
+        text = { Text("Your precise location is used once to place this hazard report and sent only when you submit.") },
         confirmButton = { TextButton(onClick = { askLocation = false; permission.launch(LOCATION_PERMISSIONS) }) { Text("Continue") } },
         dismissButton = { TextButton(onClick = { askLocation = false }) { Text("Not now") } },
     )
@@ -164,7 +300,10 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Chips(options: List<Pair<String, String>>, selected: String?, onSelect: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         options.forEach { (value, label) ->
             FilterChip(selected = selected == value, onClick = { onSelect(value) }, label = { Text(label) })
         }

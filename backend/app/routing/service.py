@@ -105,6 +105,33 @@ class RouteService:
         path = engine.describe(context.road, nodes, context.restrictions)
         return self._response(context, shelter, path, origin_gap, gap)
 
+    def to_coordinates(
+        self,
+        latitude: float,
+        longitude: float,
+        dest_lat: float,
+        dest_lon: float,
+        target_id: str,
+        target_name: str = "Emergency Location",
+        target_address: str = "Authorized SOS incident area",
+    ) -> RouteOut:
+        """Compute a hazard-aware route between two coordinates using the existing road engine."""
+        context = self._context()
+        origin, origin_gap = self._snap(context.road, latitude, longitude, "origin")
+        target, gap = self._snap(context.road, dest_lat, dest_lon, "destination")
+        nodes = engine.find_path(context.road, origin, target, context.restrictions)
+        path = engine.describe(context.road, nodes, context.restrictions)
+        pseudo_shelter = Shelter(
+            id=target_id,
+            name=target_name,
+            address=target_address,
+            latitude=dest_lat,
+            longitude=dest_lon,
+            is_open=True,
+            is_demo=False,
+        )
+        return self._response(context, pseudo_shelter, path, origin_gap, gap)
+
     def _response(self, context: Context, shelter: Shelter, path: engine.Path,
                   origin_gap: float, destination_gap: float) -> RouteOut:
         walking = context.road.mode == "walk"

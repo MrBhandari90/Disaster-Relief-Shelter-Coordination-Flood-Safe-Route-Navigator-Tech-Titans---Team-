@@ -15,10 +15,43 @@ import kotlinx.coroutines.flow.asStateFlow
 
 class ResQApplication : Application() {
     val session by lazy { SessionStore(this) }
+    val serverConfig by lazy { ServerConfigStore(this) }
     private val _serverReachable = MutableStateFlow<Boolean?>(null)
     /** Result of the last request to the ResQ server; null before the first one. */
     val serverReachable = _serverReachable.asStateFlow()
-    private val api by lazy { createApi(BuildConfig.BASE_URL, session) { _serverReachable.value = it } }
+    private val _backendHealth = MutableStateFlow<BackendHealth?>(null)
+    val backendHealth = _backendHealth.asStateFlow()
+    private val api by lazy {
+        createApi(serverConfig, session) { reachable, detail ->
+            _serverReachable.value = reachable
+            if (!reachable) {
+                _backendHealth.value = BackendHealth(
+                    connected = false,
+                    summary = "Cannot reach ResQ backend",
+                    errorDetail = detail ?: "ResQ server unreachable.",
+                    checkedAtMs = System.currentTimeMillis(),
+                )
+            } else if (_backendHealth.value?.connected != true) {
+                _backendHealth.value = BackendHealth(
+                    connected = true,
+                    summary = "Connected to ResQ backend",
+                    checkedAtMs = System.currentTimeMillis(),
+                )
+            }
+        }
+    }
+
+    fun resetReachable() {
+        _serverReachable.value = null
+        _backendHealth.value = null
+    }
+
+    suspend fun checkBackendHealth(): BackendHealth {
+        val result = serverConfig.checkHealth()
+        _backendHealth.value = result
+        _serverReachable.value = result.connected
+        return result
+    }
     private val db by lazy {
         Room.databaseBuilder(this, SosDatabase::class.java, "sos.db")
             .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
@@ -34,9 +67,10 @@ class ResQApplication : Application() {
     val auth by lazy { AuthRepository(api, session, cache) }
     val shelters by lazy { ShelterRepository(api, cache, filesDir.resolve("shelters.json")) }
 
-    /** Foreground catch-up: send what is queued, then refresh caches. Failures keep old data. */
+    /** Foreground catch-up: verify /health, send what is queued, then refresh caches. */
     suspend fun sync() {
         val steps = listOf<suspend () -> Unit>(
+            { checkBackendHealth() },
             { sos.retryEligibleSms() },
             { sos.sendAllPending() },
             { hazardOutbox.sendAllPending() },

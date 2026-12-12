@@ -10,14 +10,15 @@ def test_root_identifies_api(client):
 
 
 def test_health_reports_connected_database(client):
-    response = client.get("/api/v1/health")
-    assert response.status_code == 200
-    assert response.json() == {
-        "status": "ok",
-        "application": "ResQ API",
-        "version": "0.1.0",
-        "database": "connected",
-    }
+    for path in ("/health", "/api/v1/health"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.json() == {
+            "status": "ok",
+            "application": "ResQ API",
+            "version": "0.1.0",
+            "database": "connected",
+        }
 
 
 def test_health_detects_unreachable_database(client, db_path):

@@ -21,6 +21,7 @@ import com.resq.emergency.core.config.EmergencyConfig
 import com.resq.emergency.core.theme.Spacing
 import com.resq.emergency.core.ui.Call112Button
 import com.resq.emergency.core.ui.InfoCard
+import com.resq.emergency.core.ui.ServerConfigCard
 import com.resq.emergency.data.User
 import com.resq.emergency.data.contacts.ConnectedContactEntity
 
@@ -92,6 +93,7 @@ fun ProfileScreen(
             if (subTab == 0) {
                 Text("Profile", style = MaterialTheme.typography.headlineMedium)
                 InfoCard(user.fullName, "${user.email}\nRole: ${user.role}")
+                ServerConfigCard()
                 InfoCard(
                     "Connected Contacts (${contacts.size})",
                     "Emergency SMS alerts go to ${EmergencyConfig.HELPLINE_NUMBER} and your ${contacts.size} connected contact(s).",

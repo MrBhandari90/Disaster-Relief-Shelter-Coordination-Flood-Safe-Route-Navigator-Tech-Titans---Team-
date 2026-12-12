@@ -1,7 +1,10 @@
 package com.resq.emergency.data
 
 import com.google.gson.annotations.SerializedName
+import com.resq.emergency.BuildConfig
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
@@ -145,25 +148,54 @@ interface ResQApi {
     ): Route
 }
 
-fun createApi(baseUrl: String, session: SessionStore, onReachable: (Boolean) -> Unit = {}): ResQApi {
-    val client = OkHttpClient.Builder().addInterceptor { chain ->
-        val pinned = chain.request().header("Authorization")?.removePrefix("Bearer ")
-        val token = pinned ?: runBlocking { session.token() }
-        val request = chain.request().newBuilder()
-            .apply { if (token != null) header("Authorization", "Bearer $token") }
-            .build()
-        val response = try {
-            chain.proceed(request)
-        } catch (e: java.io.IOException) {
-            if (!chain.call().isCanceled()) onReachable(false)
-            throw e
-        }
-        onReachable(true)
-        // Clear only if the rejected token is still the stored one.
-        if (response.code == 401 && token != null) runBlocking { session.clearIf(token) }
-        response
-    }.build()
-    return Retrofit.Builder().baseUrl(baseUrl).client(client)
+fun createApi(
+    serverConfig: ServerConfigStore,
+    session: SessionStore,
+    onHealthSignal: (Boolean, String?) -> Unit = { _, _ -> },
+): ResQApi {
+    val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val original = chain.request()
+            val target = serverConfig.currentBaseUrl().toHttpUrlOrNull()
+            val rewrittenUrl = if (target != null) {
+                original.url.newBuilder()
+                    .scheme(target.scheme)
+                    .host(target.host)
+                    .port(target.port)
+                    .build()
+            } else {
+                original.url
+            }
+            val pinned = original.header("Authorization")?.removePrefix("Bearer ")
+            val token = pinned ?: runBlocking { session.token() }
+            val request = original.newBuilder()
+                .url(rewrittenUrl)
+                .apply { if (token != null) header("Authorization", "Bearer $token") }
+                .build()
+            val response = try {
+                chain.proceed(request)
+            } catch (e: java.io.IOException) {
+                if (!chain.call().isCanceled()) {
+                    onHealthSignal(false, BackendErrorFormatter.formatThrowable(e))
+                }
+                throw e
+            }
+            if (response.code in TRANSIENT_TUNNEL_OR_SERVER_CODES) {
+                onHealthSignal(false, BackendErrorFormatter.formatHttpError(response.code))
+            } else {
+                onHealthSignal(true, null)
+            }
+            // Clear only if the rejected token is still the stored one.
+            if (response.code == 401 && token != null) runBlocking { session.clearIf(token) }
+            response
+        }.build()
+    serverConfig.registerConnectionPool(client.connectionPool)
+    return Retrofit.Builder().baseUrl(BuildConfig.BASE_URL).client(client)
         .addConverterFactory(GsonConverterFactory.create()).build()
         .create(ResQApi::class.java)
 }
+
+private val TRANSIENT_TUNNEL_OR_SERVER_CODES = setOf(502, 503, 504, 530)

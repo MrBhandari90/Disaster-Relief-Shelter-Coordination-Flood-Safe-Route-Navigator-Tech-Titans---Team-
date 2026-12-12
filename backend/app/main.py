@@ -91,6 +91,7 @@ def create_app(settings: Settings | None = None,
     def root() -> dict[str, str]:
         return {"message": "Welcome to the ResQ API", "version": settings.api_version}
 
+    app.include_router(health.router)
     for module in (health, auth, shelters, hazards, sos, routing):
         app.include_router(module.router, prefix="/api/v1")
     return app

@@ -11,3 +11,5 @@ dist/
 *.part
 third_party/
 .cxx/
+.server_pids/
+tunnel_url.txt

@@ -53,13 +53,15 @@ fun ResQApp(user: User, onLogout: () -> Unit) {
     LaunchedEffect(user.id) { hazards.bind(user.id) }
     val app = LocalContext.current.applicationContext as ResQApplication
     val reachable by app.serverReachable.collectAsStateWithLifecycle()
+    val health by app.backendHealth.collectAsStateWithLifecycle()
+    val baseUrl by app.serverConfig.baseUrl.collectAsStateWithLifecycle()
     val alerts by remember(user.id) { app.sos.observe(user.id) }.collectAsStateWithLifecycle(emptyList())
     val reports by remember(user.id) { app.hazardOutbox.observe(user.id) }.collectAsStateWithLifecycle(emptyList())
     val online by remember { AndroidConnectivityRepository(app).isOnline }.collectAsStateWithLifecycle(true)
     val lifecycleOwner = LocalLifecycleOwner.current
-    // While visible: send and refresh now, after a network change, and every minute.
+    // While visible: send and refresh now, after a network or URL change, and every minute.
     // This also covers a LAN server that Android does not report as "online".
-    LaunchedEffect(lifecycleOwner, online) {
+    LaunchedEffect(lifecycleOwner, online, baseUrl) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 app.sync()
@@ -70,7 +72,7 @@ fun ResQApp(user: User, onLogout: () -> Unit) {
     val waiting = alerts.count { it.delivery == Delivery.PENDING } + reports.count { it.delivery == Delivery.PENDING }
     val failed = alerts.count { it.delivery == Delivery.FAILED } + reports.count { it.delivery == Delivery.FAILED }
     val status = listOfNotNull(
-        if (reachable == false) "ResQ server unreachable. Saved data may be outdated." else null,
+        if (reachable == false) (health?.errorDetail ?: "ResQ server unreachable. Saved data may be outdated.") else null,
         if (waiting > 0) "$waiting waiting to send (not received yet)." else null,
         if (failed > 0) "$failed refused by the server. See SOS or Report." else null,
     ).joinToString(" ")

@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.resq.emergency.ResQApplication
 import com.resq.emergency.data.Hazard
+import com.resq.emergency.data.HazardRealtimeEvent
 import com.resq.emergency.data.HazardRequest
 import com.resq.emergency.data.currentLocation
 import com.resq.emergency.data.offline.Outcome
@@ -23,8 +24,15 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 val CATEGORIES = listOf(
-    "FLOOD" to "Flood", "ROAD_BLOCKAGE" to "Road blockage", "BRIDGE_DAMAGE" to "Bridge damage",
-    "DEBRIS" to "Debris", "LANDSLIDE" to "Landslide", "OTHER" to "Other",
+    "FLOOD" to "Flooded road",
+    "ROAD_BLOCKAGE" to "Road blockage",
+    "DAMAGED_BUILDING" to "Damaged building",
+    "FALLEN_TREE" to "Fallen tree",
+    "BRIDGE_DAMAGE" to "Damaged bridge",
+    "ELECTRICAL_HAZARD" to "Electrical hazard",
+    "LANDSLIDE" to "Landslide",
+    "DEBRIS" to "Debris",
+    "OTHER" to "Other",
 )
 val SEVERITIES = listOf("LOW" to "Low", "MODERATE" to "Moderate", "HIGH" to "High", "CRITICAL" to "Critical")
 const val MIN_DESCRIPTION = 3
@@ -181,6 +189,56 @@ class HazardViewModel(app: Application) : AndroidViewModel(app) {
                 // Silent: the next poll or a manual refresh will try again.
             }
         }
+    }
+
+    /** Applies an incoming WebSocket event immediately and syncs viewport hazards cleanly. */
+    fun onRealtimeEvent(event: HazardRealtimeEvent) {
+        if (event.eventType == "CONNECTED") {
+            val serverRev = event.revision
+            if (serverRev != null && _map.value.revision != null && serverRev != _map.value.revision) {
+                reload()
+            }
+            return
+        }
+        val id = event.hazardId
+        val status = event.hazardStatus
+        if (id != null && status != null) {
+            _map.update { current ->
+                val exists = current.items.any { it.id == id }
+                val updatedItems = when {
+                    exists && (status == "REJECTED" || status == "EXPIRED") ->
+                        current.items.filterNot { it.id == id }
+                    exists ->
+                        current.items.map { if (it.id == id) it.copy(status = status) else it }
+                    status == "VERIFIED" || status == "PENDING" -> {
+                        val lat = event.latitude
+                        val lon = event.longitude
+                        if (lat != null && lon != null) {
+                            current.items + Hazard(
+                                id = id,
+                                category = event.category ?: "OTHER",
+                                severity = event.severity ?: "HIGH",
+                                description = "Live hazard update",
+                                latitude = lat,
+                                longitude = lon,
+                                status = status,
+                                createdAt = event.updatedAt ?: "",
+                                expiresAt = null,
+                            )
+                        } else current.items
+                    }
+                    else -> current.items
+                }
+                current.copy(
+                    items = updatedItems,
+                    revision = event.revision ?: current.revision,
+                    loadedAt = System.currentTimeMillis(),
+                    fromCache = false,
+                    error = null,
+                )
+            }
+        }
+        reload()
     }
 
     // ---- report form ----

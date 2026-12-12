@@ -3,6 +3,7 @@ package com.resq.emergency.data.offline
 import androidx.room.*
 import com.resq.emergency.data.HazardRequest
 import com.resq.emergency.data.ResQApi
+import com.resq.emergency.data.ServerClock
 import com.resq.emergency.data.SessionStore
 import com.resq.emergency.data.sos.Delivery
 import com.resq.emergency.data.sos.utcIso
@@ -77,7 +78,7 @@ class HazardOutbox(
             send = {
                 api.submitHazard(it, item.id, HazardRequest(
                     item.category, item.severity, item.description,
-                    item.latitude, item.longitude, utcIso(item.observedAtMs),
+                    item.latitude, item.longitude, utcIso(ServerClock.normalizeForServer(item.observedAtMs)),
                 ))
             },
             receiptId = { it.id },

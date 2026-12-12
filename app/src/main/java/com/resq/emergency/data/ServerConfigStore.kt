@@ -96,6 +96,10 @@ class ServerConfigStore(context: Context) {
                 .get()
                 .build()
             probeClient.newCall(request).execute().use { response ->
+                ServerClock.recordServerTime(
+                    response.header("X-ResQ-Server-Date"),
+                    response.header("Date"),
+                )
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     val detail = BackendErrorFormatter.formatHttpError(response.code, body)

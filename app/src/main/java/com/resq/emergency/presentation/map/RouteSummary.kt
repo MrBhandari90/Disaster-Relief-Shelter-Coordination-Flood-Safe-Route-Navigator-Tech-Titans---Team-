@@ -39,7 +39,11 @@ private fun utc(value: String) = value.take(16).replace('T', ' ') + " UTC"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RouteSummary(route: Route) {
+fun RouteSummary(
+    route: Route,
+    lastHazardSyncAtMs: Long? = null,
+    hazardOutdated: Boolean = false,
+) {
     ResQSurfaceCard(tone = StatusTone.INFO) {
         Row(
             Modifier.fillMaxWidth(),
@@ -110,7 +114,10 @@ fun RouteSummary(route: Route) {
             Text(
                 listOfNotNull(
                     "Calculated: ${utc(route.calculatedAt)}",
-                    route.safety.hazardDataUpdatedAt?.let { "Hazards updated: ${utc(it)}" },
+                    lastHazardSyncAtMs?.let {
+                        "Last hazard sync: ${java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date(it))}" +
+                            if (hazardOutdated) " (outdated)" else ""
+                    } ?: route.safety.hazardDataUpdatedAt?.let { "Hazards updated: ${utc(it)}" },
                     route.graph.attribution,
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,

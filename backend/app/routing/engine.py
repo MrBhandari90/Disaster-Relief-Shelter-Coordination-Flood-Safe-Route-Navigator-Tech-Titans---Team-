@@ -14,6 +14,7 @@ class Path:
     distance_m: float
     cost: float
     penalised_segments: int
+    segments_used: tuple[str, ...] = ()
 
 
 def _best_edge(u, v, parallel: dict, restrictions: Restrictions):
@@ -75,8 +76,10 @@ def describe(road: RoadGraph, nodes: list, restrictions: Restrictions) -> Path:
     coordinates = [road.point(nodes[0])]
     distance = cost = 0.0
     penalised = 0
+    used: list[str] = []
     for u, v in zip(nodes, nodes[1:]):
         edge_cost, data, factor = _best_edge(u, v, road.graph[u][v], restrictions)
+        used.append(segment_id(u, v, data))
         line = data.get("geometry")
         if line is None:
             coordinates.append(road.point(v))
@@ -95,4 +98,4 @@ def describe(road: RoadGraph, nodes: list, restrictions: Restrictions) -> Path:
         penalised += factor > 1
     if len(coordinates) == 1:  # a GeoJSON LineString needs two positions
         coordinates *= 2
-    return Path(coordinates, distance, cost, penalised)
+    return Path(coordinates, distance, cost, penalised, tuple(used))

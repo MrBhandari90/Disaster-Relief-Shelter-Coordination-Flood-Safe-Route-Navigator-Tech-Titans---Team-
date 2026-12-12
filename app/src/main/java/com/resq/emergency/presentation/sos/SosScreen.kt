@@ -178,6 +178,9 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
     LaunchedEffect(user.id) {
         viewModel.bind(user.id)
         viewModel.preloadLastKnownIfPermitted()
+        if (LOCATION_PERMISSIONS.any { context.granted(it) } && form.fix == null) {
+            viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
+        }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val nowGranted = context.granted(Manifest.permission.SEND_SMS)
@@ -188,6 +191,7 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (it.values.any { ok -> ok }) {
             locationDenied = false
+            viewModel.preloadLastKnownIfPermitted()
             viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
         } else {
             locationDenied = true
@@ -221,6 +225,7 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
             onBack = { viewModel.openStatus(null) },
         )
     } else if (showConfirmation) {
+        val locGranted = LOCATION_PERMISSIONS.any { context.granted(it) }
         SosConfirmationScreen(
             form = form,
             notes = confirmNotes,
@@ -230,6 +235,15 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
             contactsCount = contacts.size,
             smsEnv = viewModel.smsEnvironment(),
             smsGranted = smsGranted,
+            locationGranted = locGranted,
+            onRequestLocationPermission = { explainLocation = true },
+            onRefreshLocation = {
+                if (locGranted) {
+                    viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
+                } else {
+                    explainLocation = true
+                }
+            },
             onRequestSmsPermission = { explainSms = true },
             onSendNow = {
                 showConfirmation = false
@@ -249,6 +263,9 @@ fun SosScreen(user: User, viewModel: SosViewModel = viewModel()) {
             Button(
                 onClick = {
                     viewModel.preloadLastKnownIfPermitted()
+                    if (LOCATION_PERMISSIONS.any { context.granted(it) } && (form.fix == null || form.fix?.isLastKnown == true)) {
+                        viewModel.captureLocation(context.granted(Manifest.permission.ACCESS_FINE_LOCATION))
+                    }
                     confirmNotes = form.notes
                     confirmGuard = false
                     showConfirmation = true
@@ -557,6 +574,9 @@ private fun SosConfirmationScreen(
     contactsCount: Int,
     smsEnv: SmsEnvironmentStatus,
     smsGranted: Boolean,
+    locationGranted: Boolean,
+    onRequestLocationPermission: () -> Unit,
+    onRefreshLocation: () -> Unit,
     onRequestSmsPermission: () -> Unit,
     onSendNow: () -> Unit,
     onCancel: () -> Unit,
@@ -586,11 +606,28 @@ private fun SosConfirmationScreen(
         val locSummary = form.fix?.let {
             val kind = if (it.isLastKnown) "Last known coordinates" else "Current GPS coordinates"
             String.format(Locale.US, "%s: %.6f, %.6f\nCaptured: %s", kind, it.latitude, it.longitude, time(it.capturedAtMs))
-        } ?: "No GPS fix cached yet. ResQ will attempt a quick fix before sending."
+        } ?: when {
+            !locationGranted -> "Location permission is not enabled. Grant permission below so your SMS includes coordinates."
+            form.locating -> "Searching for GPS/network coordinates…"
+            else -> form.locationMessage ?: "No location fix attached yet. Tap Get GPS below or make sure device Location is turned ON."
+        }
 
         ResQSurfaceCard(tone = if (form.fix != null) StatusTone.SAFE else StatusTone.WARNING) {
             Text("Location to Share", style = MaterialTheme.typography.titleSmall)
             Text(locSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (form.locating) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!locationGranted) {
+                OutlinedButton(
+                    onClick = onRequestLocationPermission,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Allow location permission") }
+            } else {
+                OutlinedButton(
+                    onClick = onRefreshLocation,
+                    enabled = !form.locating,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text(if (form.fix == null) "Get GPS location" else "Refresh GPS location") }
+            }
         }
 
         ResQSurfaceCard {

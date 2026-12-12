@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -7,15 +8,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.routes import auth, community, hazards, health, routing, shelters, sos
+from app.api.routes import auth, community, hazards, health, map_layers, routing, shelters, sos
 from app.core.config import Settings
 from app.db.init_db import init_db
 from app.db.session import build_engine, build_session_factory
+from app.models import now
 from app.routing.errors import RouteError
 from app.routing.graph import GraphManager
 from app.routing.db_hazards import DatabaseHazardProvider
 from app.routing.hazards import HazardProvider
 from app.routing.service import RouteService
+from app.services.hazard_events import HazardEventHub
 from app.services.push import FirebasePushService
 
 MAX_ROUTE_BODY_BYTES = 1024
@@ -30,10 +33,12 @@ def create_app(settings: Settings | None = None,
     if settings.jwt_secret is None:
         raise RuntimeError("Set RESQ_JWT_SECRET (see backend/README.md)")
     engine = build_engine(settings.database_url)
+    hazard_hub = HazardEventHub()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         init_db(engine)
+        hazard_hub.bind_loop(asyncio.get_running_loop())
         yield
         engine.dispose()
 
@@ -47,6 +52,7 @@ def create_app(settings: Settings | None = None,
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = build_session_factory(engine)
+    app.state.hazard_hub = hazard_hub
     graphs = GraphManager(settings.graph_path)
     app.state.route_service = RouteService(
         settings, graphs,
@@ -64,7 +70,9 @@ def create_app(settings: Settings | None = None,
             hazard = not request.url.path.startswith("/api/v1/routes/")
             if int(length) > (MAX_HAZARD_BODY_BYTES if hazard else MAX_ROUTE_BODY_BYTES):
                 return JSONResponse({"detail": "Request too large"}, status_code=413)
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers["X-ResQ-Server-Date"] = str(int(now().timestamp() * 1000))
+        return response
 
     app.add_middleware(
         CORSMiddleware,
@@ -94,7 +102,7 @@ def create_app(settings: Settings | None = None,
         return {"message": "Welcome to the ResQ API", "version": settings.api_version}
 
     app.include_router(health.router)
-    for module in (health, auth, shelters, hazards, sos, routing, community):
+    for module in (health, auth, shelters, hazards, sos, routing, community, map_layers):
         app.include_router(module.router, prefix="/api/v1")
     return app
 

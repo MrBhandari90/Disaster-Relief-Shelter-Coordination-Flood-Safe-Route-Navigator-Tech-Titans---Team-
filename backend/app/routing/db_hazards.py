@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
-from app.models import HazardReport, HazardSeverity, ReportStatus, now
+from app.models import HazardCategory, HazardReport, HazardSeverity, ReportStatus, now
 from app.routing.graph import GraphManager
 from app.routing.hazards import Hazard, HazardSnapshot, HazardStatus, Severity
 
@@ -82,6 +82,15 @@ class DatabaseHazardProvider:
             self._cache[key] = result
         return result
 
+    def segments_for_report(self, report: HazardReport) -> list[str]:
+        """Return matched road segment IDs for a hazard report without raising if graph is missing."""
+        try:
+            road = self.graphs.get()
+        except Exception:
+            return []
+        matched = self._match(road, report)
+        return sorted(matched) if matched else []
+
     def snapshot(self) -> HazardSnapshot:
         road = self.graphs.get()
         with self.session_factory() as db:
@@ -98,3 +107,34 @@ class DatabaseHazardProvider:
                 expires_at=report.expires_at))
         return HazardSnapshot(tuple(hazards), connected=True, updated_at=now(),
                               unmatched=unmatched, revision=revision_of(reports))
+
+    def matched_road_segments(self) -> list[dict]:
+        """Return verified hazard reports matched to OSM road segments with their polyline geometry."""
+        road = self.graphs.get()
+        with self.session_factory() as db:
+            reports = active_verified(db)
+        out: list[dict] = []
+        for report in reports:
+            segments = self._match(road, report)
+            if not segments:
+                continue
+            is_blocked = (
+                report.severity in (HazardSeverity.CRITICAL, HazardSeverity.HIGH)
+                or report.category in (HazardCategory.ROAD_BLOCKAGE, HazardCategory.BRIDGE_DAMAGE)
+            )
+            for seg_id in sorted(segments):
+                coords = road.segment_coordinates(seg_id)
+                if not coords or len(coords) < 2:
+                    continue
+                out.append({
+                    "hazard_id": report.id,
+                    "segment_id": seg_id,
+                    "category": report.category,
+                    "severity": report.severity,
+                    "reason": report.description,
+                    "verification_status": report.status,
+                    "is_blocked": is_blocked,
+                    "coordinates": coords,
+                    "updated_at": _utc(report.updated_at),
+                })
+        return out

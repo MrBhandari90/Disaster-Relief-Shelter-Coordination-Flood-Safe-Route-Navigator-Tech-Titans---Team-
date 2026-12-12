@@ -134,6 +134,11 @@ class RouteService:
 
     def _response(self, context: Context, shelter: Shelter, path: engine.Path,
                   origin_gap: float, destination_gap: float) -> RouteOut:
+        if set(path.segments_used) & context.restrictions.blocked:
+            raise RouteError(
+                "NO_ROUTE",
+                "No road route to this destination is available with current restrictions.",
+            )
         walking = context.road.mode == "walk"
         snapshot, restrictions = context.snapshot, context.restrictions
         if not snapshot.connected:
@@ -174,4 +179,5 @@ class RouteService:
                 hazard_penalties_applied=bool(restrictions.blocked or restrictions.factors),
                 penalised_segments_on_route=path.penalised_segments),
             graph=GraphInfo(source=meta.get("source"), source_date=meta.get("source_date"),
-                            attribution=ATTRIBUTION))
+                            attribution=ATTRIBUTION),
+            segment_ids=list(path.segments_used))

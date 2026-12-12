@@ -13,6 +13,7 @@ import com.resq.emergency.data.ResQApi
 import com.resq.emergency.data.ResponderStatusUpdate
 import com.resq.emergency.data.Route
 import com.resq.emergency.data.RouteRequest
+import com.resq.emergency.data.ServerClock
 import com.resq.emergency.data.SessionStore
 import com.resq.emergency.data.SosCreatorProgressOut
 import com.resq.emergency.data.TokenRegistrationRequest
@@ -133,7 +134,7 @@ class CommunityRepository(
                     latitude = loc?.latitude,
                     longitude = loc?.longitude,
                     accuracyM = loc?.accuracy?.toDouble(),
-                    locationCapturedAt = loc?.let { utcIso(it.time) },
+                    locationCapturedAt = loc?.let { utcIso(ServerClock.normalizeForServer(it.time)) },
                 )
                 val out = api.updateCommunityAvailability(req)
                 _availability.value = out
@@ -179,7 +180,7 @@ class CommunityRepository(
                             latitude = loc.latitude,
                             longitude = loc.longitude,
                             accuracyM = loc.accuracy.toDouble(),
-                            locationCapturedAt = utcIso(loc.time),
+                            locationCapturedAt = utcIso(ServerClock.normalizeForServer(loc.time)),
                         ),
                     )
                 }

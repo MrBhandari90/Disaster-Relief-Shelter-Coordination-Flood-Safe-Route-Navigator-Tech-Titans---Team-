@@ -285,6 +285,7 @@ fun ResQApp(user: User, onLogout: () -> Unit) {
                         onOpenNearbyEmergency = { sosId ->
                             nav.navigate("community/$sosId") { launchSingleTop = true }
                         },
+                        isAdmin = user.role.equals("ADMIN", ignoreCase = true),
                     )
                 }
                 composable("report") {

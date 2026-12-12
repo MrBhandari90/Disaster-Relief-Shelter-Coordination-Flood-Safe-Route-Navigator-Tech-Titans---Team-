@@ -182,8 +182,9 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
         val f = _form.value
         val count = parseSosHeadcount(f.headcount) ?: return
         if (f.sending) return
+        locateJob?.cancel()
         val cleanNotes = (descriptionOverride ?: f.notes).trim().ifEmpty { null }
-        _form.update { it.copy(sending = true, message = null) }
+        _form.update { it.copy(sending = true, locating = false, message = null) }
         viewModelScope.launch {
             try {
                 val resolvedFix = resolveFixForSos(f.fix)

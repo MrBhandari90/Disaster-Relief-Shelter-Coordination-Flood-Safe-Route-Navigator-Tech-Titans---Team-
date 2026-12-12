@@ -91,7 +91,10 @@ class ShelterManager(Base):
 class HazardCategory(str, enum.Enum):
     FLOOD = "FLOOD"
     ROAD_BLOCKAGE = "ROAD_BLOCKAGE"
+    DAMAGED_BUILDING = "DAMAGED_BUILDING"
+    FALLEN_TREE = "FALLEN_TREE"
     BRIDGE_DAMAGE = "BRIDGE_DAMAGE"
+    ELECTRICAL_HAZARD = "ELECTRICAL_HAZARD"
     DEBRIS = "DEBRIS"
     LANDSLIDE = "LANDSLIDE"
     OTHER = "OTHER"
@@ -347,3 +350,26 @@ class CommunityStatusHistory(Base):
     actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     note: Mapped[str | None] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class SafeZone(Timestamps, Base):
+    """Administrator-verified safe zones displayed explicitly on the disaster map."""
+
+    __tablename__ = "safe_zones"
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90"),
+        CheckConstraint("longitude BETWEEN -180 AND 180"),
+        CheckConstraint("radius_m BETWEEN 20 AND 5000"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(150))
+    description: Mapped[str] = mapped_column(String(1000), default="")
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    radius_m: Mapped[float] = mapped_column(default=150.0)
+    accessibility: Mapped[str] = mapped_column(String(300), default="Accessible")
+    is_verified: Mapped[bool] = mapped_column(default=True)
+    is_active: Mapped[bool] = mapped_column(default=True)
+    is_demo: Mapped[bool] = mapped_column(default=False)
+    verified_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    verified_at: Mapped[datetime] = mapped_column(default=now)

@@ -50,6 +50,7 @@ data class RouteSafety(
     /** Fingerprint of the verified hazards this route was checked against. */
     @SerializedName("hazard_revision") val hazardRevision: String? = null,
     @SerializedName("unmatched_hazards") val unmatchedHazards: Int = 0,
+    @SerializedName("hazard_penalties_applied") val hazardPenaltiesApplied: Boolean = false,
 )
 data class GraphInfo(@SerializedName("source_date") val sourceDate: String?, val attribution: String)
 data class Route(
@@ -69,6 +70,7 @@ data class Route(
     @SerializedName("calculated_at") val calculatedAt: String,
     val safety: RouteSafety,
     val graph: GraphInfo,
+    @SerializedName("segment_ids") val segmentIds: List<String> = emptyList(),
 )
 
 /** Public view of a report. The server never includes who reported it. */
@@ -206,6 +208,55 @@ data class SosCreatorProgressOut(
     @SerializedName("status_history") val statusHistory: List<CommunityStatusEventOut>,
     @SerializedName("expires_at") val expiresAt: String,
 )
+data class SafeZone(
+    val id: String,
+    val name: String,
+    val description: String,
+    val latitude: Double,
+    val longitude: Double,
+    @SerializedName("radius_m") val radiusM: Double,
+    val accessibility: String,
+    @SerializedName("is_verified") val isVerified: Boolean,
+    @SerializedName("is_active") val isActive: Boolean,
+    @SerializedName("is_demo") val isDemo: Boolean,
+    @SerializedName("verified_at") val verifiedAt: String,
+    @SerializedName("updated_at") val updatedAt: String,
+)
+data class SafeZonePage(val items: List<SafeZone>, val total: Int)
+data class BlockedRoad(
+    @SerializedName("hazard_id") val hazardId: String,
+    @SerializedName("segment_id") val segmentId: String,
+    val category: String,
+    val severity: String,
+    val reason: String,
+    @SerializedName("verification_status") val verificationStatus: String,
+    @SerializedName("is_blocked") val isBlocked: Boolean,
+    val coordinates: List<List<Double>>,
+    @SerializedName("updated_at") val updatedAt: String,
+)
+data class BlockedRoadPage(
+    val items: List<BlockedRoad>,
+    val total: Int,
+    @SerializedName("graph_available") val graphAvailable: Boolean,
+)
+data class AdminSosItem(
+    val id: String,
+    val category: String,
+    val headcount: Int,
+    val notes: String?,
+    val latitude: Double?,
+    val longitude: Double?,
+    @SerializedName("accuracy_m") val accuracyM: Double?,
+    @SerializedName("location_captured_at") val locationCapturedAt: String?,
+    @SerializedName("location_is_last_known") val locationIsLastKnown: Boolean,
+    @SerializedName("created_at") val createdAt: String,
+    val status: String,
+    @SerializedName("sender_id") val senderId: String,
+    @SerializedName("sender_name") val senderName: String?,
+    @SerializedName("location_age_s") val locationAgeS: Int?,
+    @SerializedName("location_stale") val locationStale: Boolean,
+)
+data class AdminSosPage(val items: List<AdminSosItem>, val total: Int)
 
 interface ResQApi {
     @POST("api/v1/auth/register") suspend fun register(@Body body: RegisterRequest): User
@@ -260,6 +311,19 @@ interface ResQApi {
     ): Route
     @GET("api/v1/community/sos/{sosId}/progress") suspend fun sosCreatorProgress(@Path("sosId") sosId: String): SosCreatorProgressOut
     @POST("api/v1/community/sos/{sosId}/resolve") suspend fun resolveCommunitySos(@Path("sosId") sosId: String): SosCreatorProgressOut
+    @GET("api/v1/safe-zones") suspend fun safeZones(
+        @Query("min_lat") minLat: Double = -90.0,
+        @Query("max_lat") maxLat: Double = 90.0,
+        @Query("min_lon") minLon: Double = -180.0,
+        @Query("max_lon") maxLon: Double = 180.0,
+    ): SafeZonePage
+    @GET("api/v1/roads/blocked") suspend fun blockedRoads(
+        @Query("min_lat") minLat: Double = -90.0,
+        @Query("max_lat") maxLat: Double = 90.0,
+        @Query("min_lon") minLon: Double = -180.0,
+        @Query("max_lon") maxLon: Double = 180.0,
+    ): BlockedRoadPage
+    @GET("api/v1/sos") suspend fun adminSosList(@Query("limit") limit: Int = 100): AdminSosPage
 }
 
 fun createApi(
@@ -292,7 +356,9 @@ fun createApi(
             val response = try {
                 chain.proceed(request)
             } catch (e: java.io.IOException) {
-                if (!chain.call().isCanceled()) {
+                val path = original.url.encodedPath
+                val isRoutingOrStreamPoll = path.contains("/api/v1/routes/") || path.endsWith("/api/v1/hazards/revision")
+                if (!chain.call().isCanceled() && !isRoutingOrStreamPoll) {
                     onHealthSignal(false, BackendErrorFormatter.formatThrowable(e))
                 }
                 throw e
@@ -300,6 +366,10 @@ fun createApi(
             if (response.code in TRANSIENT_TUNNEL_OR_SERVER_CODES) {
                 onHealthSignal(false, BackendErrorFormatter.formatHttpError(response.code))
             } else {
+                ServerClock.recordServerTime(
+                    response.header("X-ResQ-Server-Date"),
+                    response.header("Date"),
+                )
                 onHealthSignal(true, null)
             }
             // Clear only if the rejected token is still the stored one.

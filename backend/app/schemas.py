@@ -178,6 +178,7 @@ class RouteOut(BaseModel):
     calculated_at: datetime
     safety: RouteSafety
     graph: GraphInfo
+    segment_ids: list[str] = Field(default_factory=list)
 
 
 class ShelterPage(BaseModel):
@@ -493,3 +494,65 @@ class AdminCommunityOverviewOut(BaseModel):
     active_events: list[AdminCommunityEventOut]
     resolved_events: list[AdminCommunityEventOut]
     push_configured: bool
+
+
+# ---- Interactive Disaster Map Layers (Safe Zones & Blocked Roads) ----
+
+
+class SafeZoneCreate(Input):
+    name: text(150, min_length=2)
+    description: text(1000) = ""
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    radius_m: float = Field(150.0, ge=20, le=5000, allow_inf_nan=False)
+    accessibility: text(300) = "Open and reachable"
+    is_demo: bool = False
+
+
+class SafeZoneUpdate(Input):
+    name: text(150, min_length=2) | None = None
+    description: text(1000) | None = None
+    latitude: float | None = Field(None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(None, ge=-180, le=180, allow_inf_nan=False)
+    radius_m: float | None = Field(None, ge=20, le=5000, allow_inf_nan=False)
+    accessibility: text(300) | None = None
+    is_active: bool | None = None
+
+
+class SafeZoneOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    description: str
+    latitude: float
+    longitude: float
+    radius_m: float
+    accessibility: str
+    is_verified: bool
+    is_active: bool
+    is_demo: bool
+    verified_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class SafeZoneList(BaseModel):
+    items: list[SafeZoneOut]
+    total: int
+
+
+class BlockedRoadOut(BaseModel):
+    hazard_id: str
+    segment_id: str
+    category: HazardCategory
+    severity: HazardSeverity
+    reason: str
+    verification_status: ReportStatus
+    is_blocked: bool
+    coordinates: list[list[float]]  # GeoJSON order [lon, lat]
+    updated_at: UtcDatetime
+
+
+class BlockedRoadList(BaseModel):
+    items: list[BlockedRoadOut]
+    total: int
+    graph_available: bool

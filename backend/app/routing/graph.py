@@ -12,6 +12,8 @@ from pathlib import Path
 import networkx as nx
 import numpy as np
 import osmnx as ox
+from shapely import STRtree
+from shapely.geometry import LineString as ShapelyLine, box
 
 from app.routing.errors import RouteError
 
@@ -86,6 +88,23 @@ class RoadGraph:
         self._lat = np.array([graph.nodes[n]["y"] for n in self._nodes])
         self._lon = np.array([graph.nodes[n]["x"] for n in self._nodes])
         self.segment_ids = {segment_id(u, v, d) for u, v, d in graph.edges(data=True)}
+        self._segment_coords: dict[str, list[list[float]]] = {}
+        edge_geoms: list[ShapelyLine] = []
+        edge_records: list[tuple[str, list[tuple[float, float]]]] = []
+        for u, v, d in graph.edges(data=True):
+            sid = segment_id(u, v, d)
+            line = d.get("geometry")
+            pts = list(line.coords) if line is not None else [self.point(u), self.point(v)]
+            xy_pts = [(float(c[0]), float(c[1])) for c in pts]
+            if sid not in self._segment_coords:
+                self._segment_coords[sid] = [[p[0], p[1]] for p in xy_pts]
+            edge_geoms.append(line if line is not None else ShapelyLine(xy_pts))
+            edge_records.append((sid, xy_pts))
+        self._edge_records = edge_records
+        self._strtree = STRtree(edge_geoms) if edge_geoms else None
+
+    def segment_coordinates(self, seg_id: str) -> list[list[float]] | None:
+        return self._segment_coords.get(seg_id)
 
     @staticmethod
     def _validate(graph) -> None:
@@ -128,9 +147,17 @@ class RoadGraph:
             return (lon - longitude) * scale * cos_lat, (lat - latitude) * scale
 
         found: dict[str, float] = {}
-        for u, v, data in self.graph.edges(data=True):
-            line = data.get("geometry")
-            coords = list(line.coords) if line is not None else [self.point(u), self.point(v)]
+        if self._strtree is not None:
+            deg_lat = radius_m / 110_574.0 + 1e-4
+            deg_lon = radius_m / max(1000.0, 111_320.0 * abs(cos_lat)) + 1e-4
+            candidate_indices = self._strtree.query(
+                box(longitude - deg_lon, latitude - deg_lat, longitude + deg_lon, latitude + deg_lat)
+            )
+        else:
+            candidate_indices = range(len(self._edge_records))
+
+        for idx in candidate_indices:
+            key, coords = self._edge_records[int(idx)]
             best = math.inf
             for start, end in zip(coords, coords[1:]):
                 (ax, ay), (bx, by) = local(*start[:2]), local(*end[:2])
@@ -139,7 +166,6 @@ class RoadGraph:
                 t = max(0.0, min(1.0, -(ax * dx + ay * dy) / size)) if size else 0.0
                 best = min(best, math.hypot(ax + t * dx, ay + t * dy))
             if best <= radius_m:
-                key = segment_id(u, v, data)
                 found[key] = min(best, found.get(key, math.inf))
         return found
 

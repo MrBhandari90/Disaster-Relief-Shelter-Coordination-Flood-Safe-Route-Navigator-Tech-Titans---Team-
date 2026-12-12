@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.*
 import com.resq.emergency.core.config.EmergencyConfig
 import com.resq.emergency.data.ResQApi
+import com.resq.emergency.data.ServerClock
 import com.resq.emergency.data.SessionStore
 import com.resq.emergency.data.SosRequest
 import com.resq.emergency.data.contacts.ConnectedContactsRepository
@@ -299,9 +300,9 @@ class SosRepository(
                         latitude = e.latitude,
                         longitude = e.longitude,
                         accuracyM = e.accuracyM?.toDouble(),
-                        locationCapturedAt = e.capturedAtMs?.let(::utcIso),
+                        locationCapturedAt = e.capturedAtMs?.let { utcIso(ServerClock.normalizeForServer(it)) },
                         locationIsLastKnown = e.locationIsLastKnown,
-                        clientCreatedAt = utcIso(e.createdAtMs),
+                        clientCreatedAt = utcIso(ServerClock.normalizeForServer(e.createdAtMs)),
                     ),
                 )
             },
@@ -361,6 +362,13 @@ class SosRepository(
     }
 
     suspend fun sendAllPending(): Boolean {
+        if (ServerClock.hasLargeSkew()) {
+            lock.withLock {
+                for (failed in dao.clockSkewFailed()) {
+                    dao.update(failed.copy(delivery = Delivery.PENDING))
+                }
+            }
+        }
         var again = false
         for (e in dao.pending()) if (send(e.id) == Outcome.RETRY_LATER) again = true
         return again

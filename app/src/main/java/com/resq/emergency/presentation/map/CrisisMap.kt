@@ -2,7 +2,11 @@ package com.resq.emergency.presentation.map
 
 import android.graphics.RectF
 import android.view.Gravity
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
@@ -17,7 +21,7 @@ import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 
 val DEFAULT_CAMERA: CameraPosition =
-    CameraPosition.Builder().target(LatLng(20.59, 78.96)).zoom(3.5).build()
+    CameraPosition.Builder().target(LatLng(20.59, 78.96)).zoom(4.2).build()
 
 /** Hosts one MapView for as long as the screen is composed and forwards its lifecycle. */
 @Composable
@@ -25,12 +29,18 @@ fun CrisisMap(
     modifier: Modifier,
     viewModel: MapViewModel,
     onHazardsTapped: (List<String>) -> Unit = {},
+    onSafeZonesTapped: (List<String>) -> Unit = {},
+    onBlockedRoadsTapped: (List<String>) -> Unit = {},
+    onSosTapped: (List<String>) -> Unit = {},
     onMapTapped: (LatLng) -> Unit = {},
     onReady: (MapView, MapLibreMap) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val hazardsTapped by rememberUpdatedState(onHazardsTapped)
+    val safeZonesTapped by rememberUpdatedState(onSafeZonesTapped)
+    val blockedRoadsTapped by rememberUpdatedState(onBlockedRoadsTapped)
+    val sosTapped by rememberUpdatedState(onSosTapped)
     val mapTapped by rememberUpdatedState(onMapTapped)
     val mapView = remember {
         MapLibre.getInstance(context)
@@ -64,9 +74,21 @@ fun CrisisMap(
                 val ids = ready.queryRenderedFeatures(area, SHELTER_LAYER)
                     .mapNotNull { it.getStringProperty("id") }
                 viewModel.select(ids.distinct())
+                safeZonesTapped(
+                    ready.queryRenderedFeatures(area, SAFE_ZONE_LAYER)
+                        .mapNotNull { it.getStringProperty("zone_id") }.distinct(),
+                )
                 hazardsTapped(
                     ready.queryRenderedFeatures(area, HAZARD_LAYER)
                         .mapNotNull { it.getStringProperty("hazard_id") }.distinct(),
+                )
+                blockedRoadsTapped(
+                    ready.queryRenderedFeatures(area, BLOCKED_ROAD_LAYER, HAZARD_ROAD_LAYER)
+                        .mapNotNull { it.getStringProperty("hazard_id") }.distinct(),
+                )
+                sosTapped(
+                    ready.queryRenderedFeatures(area, SOS_LAYER)
+                        .mapNotNull { it.getStringProperty("sos_id") }.distinct(),
                 )
                 mapTapped(point)
                 true
@@ -82,5 +104,5 @@ fun CrisisMap(
         }
     }
 
-    AndroidView(factory = { mapView }, modifier = modifier)
+    AndroidView({ mapView }, modifier)
 }

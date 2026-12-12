@@ -62,6 +62,9 @@ class ResQApplication : Application() {
     private val cache by lazy { OfflineCache(db.cache()) }
     val routes by lazy { RouteRepository(api, cache) }
     val hazards by lazy { HazardRepository(api, cache) }
+    val hazardStream by lazy { HazardWebSocketClient(serverConfig, session) }
+    val safeZones by lazy { SafeZoneRepository(api, cache) }
+    val blockedRoads by lazy { BlockedRoadRepository(api, cache) }
     val contacts by lazy { ConnectedContactsRepository(db.contacts()) }
     val sos by lazy { SosRepository(this, api, session, db.dao(), contacts) }
     val community by lazy { CommunityRepository(this, api, session) }
@@ -69,6 +72,8 @@ class ResQApplication : Application() {
     val chat by lazy { ChatHistory(db.chat()) }
     val auth by lazy { AuthRepository(api, session, cache) }
     val shelters by lazy { ShelterRepository(api, cache, filesDir.resolve("shelters.json")) }
+
+    suspend fun fetchAdminSos(limit: Int = 50): List<AdminSosItem> = api.adminSosList(limit = limit).items
 
     override fun onCreate() {
         super.onCreate()
@@ -84,6 +89,8 @@ class ResQApplication : Application() {
             { hazardOutbox.sendAllPending() },
             { shelters.refreshAll() },
             { hazards.refreshVerified() },
+            { safeZones.refreshAll() },
+            { blockedRoads.refreshAll() },
             { sos.refreshStatuses() },
             { community.syncOnForeground() },
         )

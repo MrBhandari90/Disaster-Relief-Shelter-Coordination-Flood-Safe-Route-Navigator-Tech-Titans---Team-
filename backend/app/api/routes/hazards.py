@@ -8,7 +8,17 @@ to administrators, and only as an opaque id.
 import re
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -75,6 +85,63 @@ def _replay(db: Session, user: User, key: str, data: HazardCreate) -> HazardRepo
     return report
 
 
+def _publish_hazard_event(request: Request, db: Session, report: HazardReport, event_type: str) -> None:
+    hub = getattr(request.app.state, "hazard_hub", None)
+    if hub is None:
+        return
+    provider = getattr(getattr(request.app.state, "route_service", None), "hazards", None)
+    seg_fn = getattr(provider, "segments_for_report", None)
+    segment_ids = seg_fn(report) if callable(seg_fn) else []
+    updated = report.updated_at
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    hub.publish_sync({
+        "event_type": event_type,
+        "hazard_id": report.id,
+        "hazard_status": report.status.value,
+        "category": report.category.value,
+        "severity": report.severity.value,
+        "latitude": report.latitude,
+        "longitude": report.longitude,
+        "segment_ids": segment_ids,
+        "revision": current_revision(db),
+        "updated_at": updated.isoformat().replace("+00:00", "Z"),
+    })
+
+
+@router.websocket("/ws")
+async def hazard_stream(websocket: WebSocket):
+    """Authenticated real-time hazard stream for active navigation and map screens."""
+    raw_auth = websocket.query_params.get("token") or websocket.headers.get("authorization", "")
+    token = raw_auth.removeprefix("Bearer ").strip()
+    secret = websocket.app.state.settings.jwt_secret.get_secret_value()
+    user_id = read_token(token, secret) if token else None
+    session_factory = websocket.app.state.session_factory
+    with session_factory() as db:
+        user = db.get(User, user_id) if user_id else None
+        if user is None or not user.is_active:
+            await websocket.close(code=4401)
+            return
+        rev = current_revision(db)
+
+    hub = websocket.app.state.hazard_hub
+    await hub.connect(websocket)
+    try:
+        await websocket.send_json({
+            "event_type": "CONNECTED",
+            "revision": rev,
+            "updated_at": now().isoformat().replace("+00:00", "Z"),
+        })
+        while True:
+            msg = await websocket.receive_text()
+            if msg == "ping":
+                await websocket.send_json({"event_type": "PONG"})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.disconnect(websocket)
+
+
 @router.post("", status_code=201, response_model=MyHazardOut)
 def submit(data: HazardCreate, request: Request, response: Response, db: Session = Depends(get_db),
            user: User = Depends(active_user),
@@ -113,6 +180,7 @@ def submit(data: HazardCreate, request: Request, response: Response, db: Session
             response.status_code = 200
             return existing
         raise
+    _publish_hazard_event(request, db, report, "HAZARD_PENDING")
     return report
 
 
@@ -245,20 +313,33 @@ def verify(report_id: str, request: Request, body: VerifyBody | None = None,
     expires = naive_utc() + timedelta(hours=hours)
     report = transition(db, report_id, admin, ReportStatus.VERIFIED,
                         body.note if body else None, expires)
+    _publish_hazard_event(request, db, report, "HAZARD_CONFIRMED")
     return AdminHazardOut.model_validate(_columns(report))
 
 
 @router.post("/{report_id}/reject", response_model=AdminHazardOut)
-def reject(report_id: str, body: ReasonBody, db: Session = Depends(get_db),
+def reject(report_id: str, request: Request, body: ReasonBody, db: Session = Depends(get_db),
            admin: User = Depends(require_roles(Role.ADMIN))):
     report = transition(db, report_id, admin, ReportStatus.REJECTED, body.reason)
+    _publish_hazard_event(request, db, report, "HAZARD_REJECTED")
     return AdminHazardOut.model_validate(_columns(report))
 
 
 @router.post("/{report_id}/expire", response_model=AdminHazardOut)
-def expire(report_id: str, body: OptionalReasonBody | None = None, db: Session = Depends(get_db),
-           admin: User = Depends(require_roles(Role.ADMIN))):
+def expire(report_id: str, request: Request, body: OptionalReasonBody | None = None,
+           db: Session = Depends(get_db), admin: User = Depends(require_roles(Role.ADMIN))):
     reason = (body.reason if body else None) or "Expired by administrator"
     report = transition(db, report_id, admin, ReportStatus.EXPIRED, reason,
                         expires_at=naive_utc(), check_self=False)
+    _publish_hazard_event(request, db, report, "HAZARD_RESOLVED")
+    return AdminHazardOut.model_validate(_columns(report))
+
+
+@router.post("/{report_id}/resolve", response_model=AdminHazardOut)
+def resolve(report_id: str, request: Request, body: OptionalReasonBody | None = None,
+            db: Session = Depends(get_db), admin: User = Depends(require_roles(Role.ADMIN))):
+    reason = (body.reason if body else None) or "Resolved by administrator"
+    report = transition(db, report_id, admin, ReportStatus.EXPIRED, reason,
+                        expires_at=naive_utc(), check_self=False)
+    _publish_hazard_event(request, db, report, "HAZARD_RESOLVED")
     return AdminHazardOut.model_validate(_columns(report))

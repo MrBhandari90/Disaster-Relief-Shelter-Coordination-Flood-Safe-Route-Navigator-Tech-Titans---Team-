@@ -61,6 +61,8 @@ interface SosDao {
     fun observe(senderId: String): Flow<List<SosEntity>>
     @Query("SELECT * FROM sos_alerts WHERE delivery = 'PENDING' ORDER BY createdAtMs")
     suspend fun pending(): List<SosEntity>
+    @Query("SELECT * FROM sos_alerts WHERE delivery = 'FAILED' AND lastError LIKE '%future%'")
+    suspend fun clockSkewFailed(): List<SosEntity>
     @Query("SELECT * FROM sos_alerts WHERE delivery = 'RECEIVED' AND serverId IS NOT NULL")
     suspend fun received(): List<SosEntity>
 

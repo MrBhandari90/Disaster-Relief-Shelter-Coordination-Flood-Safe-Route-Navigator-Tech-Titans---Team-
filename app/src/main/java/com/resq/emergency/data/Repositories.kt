@@ -39,6 +39,8 @@ class AuthRepository(private val api: ResQApi, private val session: SessionStore
 
 data class CachedShelters(val fetchedAt: Long, val items: List<Shelter>)
 data class CachedHazards(val items: List<Hazard>)
+data class CachedSafeZones(val items: List<SafeZone>)
+data class CachedBlockedRoads(val items: List<BlockedRoad>)
 data class SavedRoute(val route: Route, val latitude: Double, val longitude: Double)
 
 class ShelterRepository(private val api: ResQApi, private val cache: OfflineCache, private val legacyFile: File) {
@@ -101,6 +103,30 @@ class HazardRepository(private val api: ResQApi, private val cache: OfflineCache
         val now = System.currentTimeMillis()
         return Cached(saved.value.items.filterNot { isExpired(it.expiresAt, now) }, saved.savedAtMs)
     }
+}
+
+class SafeZoneRepository(private val api: ResQApi, private val cache: OfflineCache) {
+    suspend fun inViewport(minLat: Double, maxLat: Double, minLon: Double, maxLon: Double): SafeZonePage =
+        api.safeZones(minLat, maxLat, minLon, maxLon)
+
+    suspend fun refreshAll(): List<SafeZone> = api.safeZones().items.also {
+        cache.write("safe_zones", CachedSafeZones(it))
+    }
+
+    suspend fun cached(): Cached<List<SafeZone>>? =
+        cache.read("safe_zones", CachedSafeZones::class.java)?.let { Cached(it.value.items, it.savedAtMs) }
+}
+
+class BlockedRoadRepository(private val api: ResQApi, private val cache: OfflineCache) {
+    suspend fun inViewport(minLat: Double, maxLat: Double, minLon: Double, maxLon: Double): BlockedRoadPage =
+        api.blockedRoads(minLat, maxLat, minLon, maxLon)
+
+    suspend fun refreshAll(): List<BlockedRoad> = api.blockedRoads().items.also {
+        cache.write("blocked_roads", CachedBlockedRoads(it))
+    }
+
+    suspend fun cached(): Cached<List<BlockedRoad>>? =
+        cache.read("blocked_roads", CachedBlockedRoads::class.java)?.let { Cached(it.value.items, it.savedAtMs) }
 }
 
 fun Throwable.userMessage(): String = when (this) {

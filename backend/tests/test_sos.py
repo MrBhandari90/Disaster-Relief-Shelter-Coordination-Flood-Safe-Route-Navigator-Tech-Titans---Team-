@@ -165,3 +165,48 @@ def test_sos_tables_added_without_touching_old_rows(tmp_path):
                                              if not n.startswith("sos_")])
     init_db(engine)
     assert {"sos_alerts", "sos_events"} <= set(inspect(engine).get_table_names())
+
+
+def test_hybrid_sos_fields_and_sender_name(client, users, admin):
+    payload = body(location_is_last_known=True, client_created_at=iso(-10))
+    r = send(client, users["a"][1], payload, k="hybrid-key-0001")
+    assert r.status_code == 201
+    out = r.json()
+    assert out["location_is_last_known"] is True
+    assert out["status"] == "UNACKNOWLEDGED"
+    item = client.get(S, headers=admin).json()["items"][0]
+    assert item["sender_name"] == "Test User"
+    assert item["location_is_last_known"] is True
+    # Retrying with same Idempotency-Key returns 200 and does not duplicate
+    replay = send(client, users["a"][1], payload, k="hybrid-key-0001")
+    assert replay.status_code == 200 and replay.json()["id"] == out["id"]
+    assert client.get(S, headers=admin).json()["total"] == 1
+
+
+def test_accuracy_or_last_known_without_location_rejected(client, users):
+    assert send(client, users["a"][1], {"headcount": 1, "location_is_last_known": True}).status_code == 422
+
+
+def test_existing_sos_table_migrates_new_columns_nondestructively(tmp_path):
+    from sqlalchemy import inspect, text
+    from app.db.init_db import init_db
+    from app.db.session import build_engine
+
+    engine = build_engine(f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}")
+    with engine.begin() as conn:
+        conn.execute(text(
+            "CREATE TABLE sos_alerts (id VARCHAR(36) PRIMARY KEY, sender_id VARCHAR(36), "
+            "idempotency_key VARCHAR(64), category VARCHAR(20), headcount INTEGER, "
+            "notes VARCHAR(1000), latitude FLOAT, longitude FLOAT, accuracy_m FLOAT, "
+            "location_captured_at DATETIME, created_at DATETIME, status VARCHAR(20), updated_at DATETIME)"
+        ))
+        conn.execute(text(
+            "INSERT INTO sos_alerts (id, sender_id, idempotency_key, category, headcount, status) "
+            "VALUES ('old-1', 'u1', 'k1', 'OTHER', 1, 'UNACKNOWLEDGED')"
+        ))
+    init_db(engine)
+    cols = {c["name"] for c in inspect(engine).get_columns("sos_alerts")}
+    assert {"sender_name", "location_is_last_known", "client_created_at"} <= cols
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT id, location_is_last_known FROM sos_alerts WHERE id='old-1'")).one()
+        assert row[0] == "old-1" and row[1] == 0

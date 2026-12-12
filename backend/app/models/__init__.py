@@ -203,6 +203,7 @@ class SosAlert(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     sender_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
     idempotency_key: Mapped[str] = mapped_column(String(64))
+    sender_name: Mapped[str | None] = mapped_column(String(100))
     category: Mapped[SosCategory]
     headcount: Mapped[int]
     notes: Mapped[str | None] = mapped_column(String(1000))
@@ -210,6 +211,8 @@ class SosAlert(Base):
     longitude: Mapped[float | None]
     accuracy_m: Mapped[float | None]
     location_captured_at: Mapped[datetime | None]
+    location_is_last_known: Mapped[bool] = mapped_column(default=False)
+    client_created_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=now)  # when the server received it
     status: Mapped[SosStatus] = mapped_column(default=SosStatus.UNACKNOWLEDGED)
     updated_at: Mapped[datetime] = mapped_column(default=now)

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 
 let token = null // memory only: reloading the page signs out
 async function api(path, method = 'GET', body) {
@@ -53,11 +55,63 @@ function ShelterForm({ shelter, close, run }) {
   </form></article>
 }
 
+function SosMap({ alerts, focusId }) {
+  const hostRef = useRef(null)
+  const mapRef = useRef(null)
+  const layerRef = useRef(null)
+
+  useEffect(() => {
+    if (!hostRef.current || mapRef.current) return
+    const map = L.map(hostRef.current).setView([15.36, 75.13], 12)
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+    }).addTo(map)
+    const layer = L.layerGroup().addTo(map)
+    mapRef.current = map
+    layerRef.current = layer
+    return () => { map.remove(); mapRef.current = null; layerRef.current = null }
+  }, [])
+
+  useEffect(() => {
+    const map = mapRef.current, layer = layerRef.current
+    if (!map || !layer) return
+    layer.clearLayers()
+    const mapped = alerts.filter(a => a.latitude != null && a.longitude != null)
+    const markers = new Map()
+    mapped.forEach(a => {
+      const m = L.circleMarker([a.latitude, a.longitude], {
+        radius: 10, color: '#111', weight: 2, fillColor: a.status === 'ACKNOWLEDGED' ? '#f57c00' : '#c62828', fillOpacity: 0.9,
+      })
+      const esc = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+      m.bindPopup(
+        `<b>${esc(a.sender_name || a.sender_id)}</b> (${esc(a.category)} · ${a.headcount})<br/>` +
+        `${esc(a.notes || 'No description')}<br/>` +
+        `Status: ${esc(a.status)}${a.location_is_last_known ? ' · LAST KNOWN' : ''}${a.location_stale ? ' · STALE' : ''}<br/>` +
+        `<small>Captured: ${esc(when(a.location_captured_at))}</small>`
+      )
+      m.addTo(layer)
+      markers.set(a.id, m)
+    })
+    if (focusId && markers.has(focusId)) {
+      const target = markers.get(focusId)
+      map.setView(target.getLatLng(), 15)
+      target.openPopup()
+    } else if (mapped.length === 1) {
+      map.setView([mapped[0].latitude, mapped[0].longitude], 14)
+    } else if (mapped.length > 1) {
+      map.fitBounds(mapped.map(a => [a.latitude, a.longitude]), { padding: [32, 32] })
+    }
+  }, [alerts, focusId])
+
+  return <div ref={hostRef} style={{ height: 320, borderRadius: 8, border: '1px solid #8886', marginBottom: '0.75rem' }} />
+}
+
 function App() {
   const [signedIn, setSignedIn] = useState(false)
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [edit, setEdit] = useState(null)
+  const [focusSosId, setFocusSosId] = useState(null)
   const load = useCallback(async () => {
     try {
       const shelters = []
@@ -101,11 +155,13 @@ function App() {
     {[...data.pending.items, ...data.verified.items].map(hazard)}
     <h2>SOS inbox</h2>
     <p><b>SIMULATED DISPATCH:</b> no emergency service is contacted.</p>
-    {data.sos.items.map(a => <article key={a.id}><b>{a.category} · {a.headcount} people</b>
-      <div>Medical need / notes: {a.notes || 'not given'}</div>
-      <div>Location: {a.latitude == null ? 'not sent' : `${a.latitude}, ${a.longitude} (±${a.accuracy_m ?? '?'} m, captured ${when(a.location_captured_at)}${a.location_stale ? ', STALE' : ''})`}</div>
+    <SosMap alerts={data.sos.items} focusId={focusSosId} />
+    {data.sos.items.map(a => <article key={a.id}><b>{a.sender_name || a.sender_id} · {a.category} · {a.headcount} people</b>
+      <div>Emergency description: {a.notes || 'not given'}</div>
+      <div>Location: {a.latitude == null ? 'not sent' : `${a.latitude.toFixed(6)}, ${a.longitude.toFixed(6)} (±${a.accuracy_m ?? '?'} m, captured ${when(a.location_captured_at)}${a.location_is_last_known ? ', LAST KNOWN' : ''}${a.location_stale ? ', STALE' : ''})`}</div>
       <div>Server received: {when(a.created_at)}</div>
       <div>Responder: {a.status === 'ACKNOWLEDGED' ? 'acknowledged ' + when(a.updated_at) : 'NOT acknowledged'}</div>
+      {a.latitude != null && <button onClick={() => setFocusSosId(a.id)}>Show on map</button>}
       <button onClick={() => run(() => api(`/sos/${a.id}/${a.status === 'ACKNOWLEDGED' ? 'resolve' : 'acknowledge'}`, 'POST'))}>{a.status === 'ACKNOWLEDGED' ? 'Resolve' : 'Acknowledge'}</button></article>)}
   </main>
 }

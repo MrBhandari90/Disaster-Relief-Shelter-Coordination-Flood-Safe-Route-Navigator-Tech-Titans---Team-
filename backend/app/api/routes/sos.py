@@ -20,22 +20,30 @@ router = APIRouter(prefix="/sos", tags=["sos"])
 KEY = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 STALE_AFTER_S = 300
 FUTURE_TOLERANCE = timedelta(minutes=5)
-SHARED_FIELDS = ("category", "headcount", "notes", "latitude", "longitude", "accuracy_m")
+SHARED_FIELDS = ("category", "headcount", "notes", "latitude", "longitude", "accuracy_m",
+                 "location_is_last_known")
 
 
-def responder_view(alert: SosAlert) -> SosResponderOut:
+def responder_view(alert: SosAlert, db: Session | None = None) -> SosResponderOut:
     age = None
     if alert.location_captured_at:
         age = max(0, int((alert.created_at - alert.location_captured_at).total_seconds()))
+    name = alert.sender_name
+    if not name and db is not None:
+        sender = db.get(User, alert.sender_id)
+        name = sender.full_name if sender else None
     return SosResponderOut(
         **SosMineOut.model_validate(alert).model_dump(), sender_id=alert.sender_id,
-        location_age_s=age, location_stale=age is not None and age > STALE_AFTER_S)
+        sender_name=name, location_age_s=age,
+        location_stale=age is not None and age > STALE_AFTER_S)
 
 
 def _same_request(alert: SosAlert, data: SosCreate) -> bool:
     captured = naive_utc(data.location_captured_at) if data.location_captured_at else None
+    client_ts = naive_utc(data.client_created_at) if data.client_created_at else None
     return (all(getattr(alert, f) == getattr(data, f) for f in SHARED_FIELDS)
-            and alert.location_captured_at == captured)
+            and alert.location_captured_at == captured
+            and alert.client_created_at == client_ts)
 
 
 @router.post("", response_model=SosMineOut, status_code=201)
@@ -50,9 +58,12 @@ def create(data: SosCreate, response: Response, db: Session = Depends(get_db),
         captured = naive_utc(data.location_captured_at) if data.location_captured_at else None
         if captured and captured > naive_utc() + FUTURE_TOLERANCE:
             raise HTTPException(422, "location_captured_at is in the future")
-        alert = SosAlert(sender_id=user.id, idempotency_key=idempotency_key,
+        client_ts = naive_utc(data.client_created_at) if data.client_created_at else None
+        alert = SosAlert(sender_id=user.id, sender_name=user.full_name,
+                         idempotency_key=idempotency_key,
                          location_captured_at=captured,
-                         **data.model_dump(exclude={"location_captured_at"}))
+                         client_created_at=client_ts,
+                         **data.model_dump(exclude={"location_captured_at", "client_created_at"}))
         db.add(alert)
         try:
             db.flush()
@@ -88,7 +99,7 @@ def list_alerts(status: SosStatus | None = None, limit: int = Query(100, ge=1, l
     total = db.scalar(select(func.count()).select_from(SosAlert).where(where))
     rows = db.scalars(select(SosAlert).where(where)
                       .order_by(SosAlert.created_at.desc(), SosAlert.id).limit(limit)).all()
-    return SosPage(items=[responder_view(r) for r in rows], total=total)
+    return SosPage(items=[responder_view(r, db) for r in rows], total=total)
 
 
 def _change(db: Session, alert_id: str, actor: User, target: SosStatus, note: str | None,
@@ -124,14 +135,14 @@ def cancel(alert_id: str, body: SosNote | None = None, db: Session = Depends(get
 def acknowledge(alert_id: str, body: SosNote | None = None, db: Session = Depends(get_db),
                 user: User = Depends(require_roles(Role.ADMIN))):
     return responder_view(
-        _change(db, alert_id, user, SosStatus.ACKNOWLEDGED, body.note if body else None, True))
+        _change(db, alert_id, user, SosStatus.ACKNOWLEDGED, body.note if body else None, True), db)
 
 
 @router.post("/{alert_id}/resolve", response_model=SosResponderOut)
 def resolve(alert_id: str, body: SosNote | None = None, db: Session = Depends(get_db),
             user: User = Depends(require_roles(Role.ADMIN))):
     return responder_view(
-        _change(db, alert_id, user, SosStatus.RESOLVED, body.note if body else None, True))
+        _change(db, alert_id, user, SosStatus.RESOLVED, body.note if body else None, True), db)
 
 
 @router.get("/{alert_id}/history", response_model=list[SosEventOut])

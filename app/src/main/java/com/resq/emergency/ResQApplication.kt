@@ -5,6 +5,8 @@ import androidx.room.Room
 import com.resq.emergency.data.*
 import com.resq.emergency.data.assistant.ChatHistory
 import com.resq.emergency.data.assistant.MIGRATION_2_3
+import com.resq.emergency.data.contacts.ConnectedContactsRepository
+import com.resq.emergency.data.contacts.MIGRATION_3_4
 import com.resq.emergency.data.offline.*
 import com.resq.emergency.data.sos.*
 import kotlinx.coroutines.CancellationException
@@ -18,12 +20,15 @@ class ResQApplication : Application() {
     val serverReachable = _serverReachable.asStateFlow()
     private val api by lazy { createApi(BuildConfig.BASE_URL, session) { _serverReachable.value = it } }
     private val db by lazy {
-        Room.databaseBuilder(this, SosDatabase::class.java, "sos.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        Room.databaseBuilder(this, SosDatabase::class.java, "sos.db")
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .build()
     }
     private val cache by lazy { OfflineCache(db.cache()) }
     val routes by lazy { RouteRepository(api, cache) }
     val hazards by lazy { HazardRepository(api, cache) }
-    val sos by lazy { SosRepository(this, api, session, db.dao()) }
+    val contacts by lazy { ConnectedContactsRepository(db.contacts()) }
+    val sos by lazy { SosRepository(this, api, session, db.dao(), contacts) }
     val hazardOutbox by lazy { HazardOutbox(api, session, db.hazards()) { sos.schedule() } }
     val chat by lazy { ChatHistory(db.chat()) }
     val auth by lazy { AuthRepository(api, session, cache) }
@@ -32,6 +37,7 @@ class ResQApplication : Application() {
     /** Foreground catch-up: send what is queued, then refresh caches. Failures keep old data. */
     suspend fun sync() {
         val steps = listOf<suspend () -> Unit>(
+            { sos.retryEligibleSms() },
             { sos.sendAllPending() },
             { hazardOutbox.sendAllPending() },
             { shelters.refreshAll() },

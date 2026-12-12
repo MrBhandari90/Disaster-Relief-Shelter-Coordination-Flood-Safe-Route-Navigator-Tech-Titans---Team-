@@ -277,6 +277,8 @@ class SosCreate(Input):
     longitude: float | None = Field(None, ge=-180, le=180, allow_inf_nan=False)
     accuracy_m: float | None = Field(None, ge=0, le=100_000, allow_inf_nan=False)
     location_captured_at: datetime | None = None  # must carry a time zone
+    location_is_last_known: bool = False
+    client_created_at: datetime | None = None
 
     @model_validator(mode="after")
     def check_location(self):
@@ -284,13 +286,15 @@ class SosCreate(Input):
         if has[0] != has[1]:
             raise ValueError("latitude and longitude must be given together")
         if not has[0]:
-            if self.accuracy_m is not None or self.location_captured_at is not None:
+            if self.accuracy_m is not None or self.location_captured_at is not None or self.location_is_last_known:
                 raise ValueError("accuracy and capture time need a location")
         else:
             if self.location_captured_at is None:
                 raise ValueError("a location needs the time it was captured")
         if self.location_captured_at is not None and self.location_captured_at.tzinfo is None:
             raise ValueError("location_captured_at needs a time zone")
+        if self.client_created_at is not None and self.client_created_at.tzinfo is None:
+            raise ValueError("client_created_at needs a time zone")
         return self
 
 
@@ -305,6 +309,8 @@ class SosMineOut(BaseModel):
     longitude: float | None
     accuracy_m: float | None
     location_captured_at: UtcDatetime | None
+    location_is_last_known: bool = False
+    client_created_at: UtcDatetime | None = None
     created_at: UtcDatetime
     status: SosStatus
     updated_at: UtcDatetime
@@ -312,6 +318,7 @@ class SosMineOut(BaseModel):
 
 class SosResponderOut(SosMineOut):
     sender_id: str
+    sender_name: str | None = None
     location_age_s: int | None  # server receipt time minus capture time
     location_stale: bool
 

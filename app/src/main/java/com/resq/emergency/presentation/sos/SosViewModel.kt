@@ -1,10 +1,17 @@
 package com.resq.emergency.presentation.sos
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.resq.emergency.ResQApplication
+import com.resq.emergency.data.User
+import com.resq.emergency.data.captureBestSosLocation
+import com.resq.emergency.data.contacts.ConnectedContactEntity
 import com.resq.emergency.data.currentLocation
+import com.resq.emergency.data.lastKnownLocation
 import com.resq.emergency.data.offline.Outcome
 import com.resq.emergency.data.sos.*
 import com.resq.emergency.data.userMessage
@@ -20,10 +27,17 @@ val SOS_CATEGORIES = listOf(
 )
 const val MAX_NOTES = 1000
 const val STALE_LOCATION_MS = 5 * 60_000L
+private const val FRESH_REUSE_MS = 60_000L
 
 fun parseSosHeadcount(text: String): Int? = text.trim().toIntOrNull()?.takeIf { it in 1..1000 }
 
-data class Fix(val latitude: Double, val longitude: Double, val accuracyM: Float?, val capturedAtMs: Long)
+data class Fix(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyM: Float?,
+    val capturedAtMs: Long,
+    val isLastKnown: Boolean = false,
+)
 
 data class SosFormState(
     val category: String = "OTHER",
@@ -40,19 +54,39 @@ data class SosFormState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SosViewModel(app: Application) : AndroidViewModel(app) {
-    private val repository = (app as ResQApplication).sos
+    private val application = app as ResQApplication
+    private val repository = application.sos
+    private val contactsRepo = application.contacts
     private val userId = MutableStateFlow<String?>(null)
     private val _form = MutableStateFlow(SosFormState())
     val form = _form.asStateFlow()
-    val alerts = userId.filterNotNull().flatMapLatest { repository.observe(it) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList<SosEntity>())
+
+    val alerts: StateFlow<List<SosEntity>> = userId.filterNotNull().flatMapLatest { repository.observe(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val transmissions: StateFlow<List<SosTransmissionEntity>> = userId.filterNotNull()
+        .flatMapLatest { repository.observeTransmissions(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val connectedContacts: StateFlow<List<ConnectedContactEntity>> = userId.filterNotNull()
+        .flatMapLatest { contactsRepo.observe(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val _activeStatusSosId = MutableStateFlow<String?>(null)
+    val activeStatusSosId = _activeStatusSosId.asStateFlow()
+
     private var locateJob: Job? = null
 
     fun bind(id: String) {
         if (userId.value == id) return
         userId.value = id
-        repository.schedule()                       // pick up anything still pending
+        repository.schedule()
+        viewModelScope.launch { repository.retryEligibleSms() }
         refreshStatuses()
+    }
+
+    fun openStatus(sosId: String?) {
+        _activeStatusSosId.value = sosId
     }
 
     fun setCategory(v: String) = _form.update { it.copy(category = v) }
@@ -63,51 +97,117 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(locationMessage = "Location permission denied. You can still send the SOS without a location.")
     }
 
-    /** The caller must already hold location permission. One fix only; no tracking. */
+    /** Loads last known cached system position immediately if permitted and no fix is attached yet. */
+    fun preloadLastKnownIfPermitted() {
+        if (_form.value.fix != null || _form.value.locating) return
+        val hasCoarse = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasFine = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasCoarse && !hasFine) return
+        val last = lastKnownLocation(application, hasFine) ?: return
+        _form.update {
+            it.copy(
+                fix = Fix(
+                    latitude = last.latitude,
+                    longitude = last.longitude,
+                    accuracyM = if (last.hasAccuracy()) last.accuracy else null,
+                    capturedAtMs = last.time,
+                    isLastKnown = true,
+                ),
+            )
+        }
+    }
+
+    /** The caller must already hold location permission. Bounded 15s fresh fix with last-known fallback. */
     fun captureLocation(fine: Boolean) {
         locateJob?.cancel()
-        _form.update { it.copy(locating = true, locationMessage = "Finding your location… (up to 30 s)") }
+        _form.update { it.copy(locating = true, locationMessage = "Finding your location…") }
         locateJob = viewModelScope.launch {
             try {
-                val loc = currentLocation(getApplication(), fine)
-                _form.update {
-                    if (loc == null) it.copy(
-                        locating = false, fix = null,
-                        locationMessage = "No location: location may be switched off, the signal too weak, " +
-                            "or it timed out. You can send the SOS without a location.")
-                    else it.copy(
-                        locating = false, locationMessage = null,
-                        fix = Fix(loc.latitude, loc.longitude,
-                            if (loc.hasAccuracy()) loc.accuracy else null, loc.time))
+                val fresh = currentLocation(application, fine, timeoutMs = 15_000L)
+                if (fresh != null) {
+                    _form.update {
+                        it.copy(
+                            locating = false,
+                            locationMessage = null,
+                            fix = Fix(
+                                fresh.latitude,
+                                fresh.longitude,
+                                if (fresh.hasAccuracy()) fresh.accuracy else null,
+                                fresh.time,
+                                isLastKnown = false,
+                            ),
+                        )
+                    }
+                } else {
+                    val last = lastKnownLocation(application, fine)
+                    _form.update {
+                        if (last != null) {
+                            it.copy(
+                                locating = false,
+                                locationMessage = "Fresh GPS fix unavailable; attached last known location.",
+                                fix = Fix(
+                                    last.latitude,
+                                    last.longitude,
+                                    if (last.hasAccuracy()) last.accuracy else null,
+                                    last.time,
+                                    isLastKnown = true,
+                                ),
+                            )
+                        } else {
+                            it.copy(
+                                locating = false,
+                                fix = null,
+                                locationMessage = "No location: location may be switched off or signal too weak. You can still send SOS.",
+                            )
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _form.update { it.copy(locating = false, locationMessage = "Could not read your location.") }
             }
         }
     }
 
-    /** Saves to Room first (inside create), then tries to send. */
-    fun confirmSend(senderId: String) {
+    /**
+     * Captures latest available location quickly (without blocking SOS indefinitely), saves locally,
+     * launches SMS and server transmissions independently, and opens the delivery status screen.
+     */
+    fun confirmSend(user: User, descriptionOverride: String? = null) {
         val f = _form.value
         val count = parseSosHeadcount(f.headcount) ?: return
         if (f.sending) return
+        val cleanNotes = (descriptionOverride ?: f.notes).trim().ifEmpty { null }
         _form.update { it.copy(sending = true, message = null) }
         viewModelScope.launch {
             try {
-                val id = repository.create(senderId, SosDraft(
-                    f.category, count, f.notes.trim().ifEmpty { null },
-                    f.fix?.latitude, f.fix?.longitude, f.fix?.accuracyM, f.fix?.capturedAtMs))
-                _form.update { SosFormState(message = "Saved on this phone. Sending…") }
-                val outcome = repository.send(id)
-                _form.update { it.copy(message = when (outcome) {
-                    Outcome.RECEIVED -> null
-                    Outcome.RETRY_LATER -> "Saved locally — not sent. ResQ will retry when a connection is available."
-                    Outcome.PAUSED -> "Saved locally — not sent. Sign in again to send it."
-                    Outcome.STOP -> "The server did not accept this alert. See the details below."
-                }) }
-                if (outcome == Outcome.RETRY_LATER) repository.schedule()
+                val resolvedFix = resolveFixForSos(f.fix)
+                val id = repository.create(
+                    senderId = user.id,
+                    userName = user.fullName,
+                    draft = SosDraft(
+                        category = f.category,
+                        headcount = count,
+                        notes = cleanNotes,
+                        latitude = resolvedFix?.latitude,
+                        longitude = resolvedFix?.longitude,
+                        accuracyM = resolvedFix?.accuracyM,
+                        capturedAtMs = resolvedFix?.capturedAtMs,
+                        locationIsLastKnown = resolvedFix?.isLastKnown ?: false,
+                    ),
+                )
+                _form.value = SosFormState(fix = resolvedFix)
+                _activeStatusSosId.value = id
+
+                // Launch SMS and Server transmissions independently so neither blocks the other.
+                launch { repository.dispatchSmsForSos(id) }
+                launch {
+                    val outcome = repository.send(id)
+                    if (outcome == Outcome.RETRY_LATER) repository.schedule()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -116,11 +216,50 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun resolveFixForSos(existing: Fix?): Fix? {
+        val now = System.currentTimeMillis()
+        if (existing != null && !existing.isLastKnown && now - existing.capturedAtMs <= FRESH_REUSE_MS) {
+            return existing
+        }
+        val hasCoarse = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val hasFine = ContextCompat.checkSelfPermission(application, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!hasCoarse && !hasFine) return existing
+        val capture = captureBestSosLocation(application, hasFine, timeoutMs = 4_500L)
+        val loc = capture.location
+        if (loc != null) {
+            return Fix(
+                latitude = loc.latitude,
+                longitude = loc.longitude,
+                accuracyM = if (loc.hasAccuracy()) loc.accuracy else null,
+                capturedAtMs = loc.time,
+                isLastKnown = capture.isLastKnown,
+            )
+        }
+        return existing
+    }
+
+    fun smsMessage(sos: SosEntity): String = repository.formattedMessage(sos)
+
+    fun smsEnvironment(): SmsEnvironmentStatus = repository.smsEnvironment()
+
     fun retry(id: String) {
         viewModelScope.launch { repository.retry(id) }
     }
 
+    fun retryTransmission(transmissionId: String) {
+        viewModelScope.launch { repository.retryTransmission(transmissionId) }
+    }
+
+    fun retryEligibleSms() {
+        viewModelScope.launch { repository.retryEligibleSms() }
+    }
+
     fun refreshStatuses() {
-        viewModelScope.launch { runCatching { repository.refreshStatuses() } }
+        viewModelScope.launch {
+            repository.retryEligibleSms()
+            runCatching { repository.refreshStatuses() }
+        }
     }
 }

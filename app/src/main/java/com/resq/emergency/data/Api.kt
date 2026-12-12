@@ -104,6 +104,8 @@ data class SosRequest(
     @SerializedName("accuracy_m") val accuracyM: Double?,
     /** ISO-8601 UTC time the position was captured; null when there is no position. */
     @SerializedName("location_captured_at") val locationCapturedAt: String?,
+    @SerializedName("location_is_last_known") val locationIsLastKnown: Boolean = false,
+    @SerializedName("client_created_at") val clientCreatedAt: String? = null,
 )
 data class SosReceipt(val id: String, val status: String)
 

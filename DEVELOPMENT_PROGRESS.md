@@ -56,3 +56,22 @@ Not done / not verified: Gradle build, Room/KSP compile, any Android unit/instru
 2. Run `python -m app` after setting `RESQ_HOST=0.0.0.0` (development only); allow port 8000 through the laptop firewall.
 3. The app requires an HTTPS API URL and rejects HTTP URLs. To use a local backend, expose it through a TLS endpoint with a certificate trusted by the phone, then build with `-PresqBaseUrl=https://<trusted-host>/`.
 4. There is no default API URL; set `resqBaseUrl` for every build.
+
+## Hybrid SOS & Connected Contacts
+### Stage 1 — Profile Connected Contacts & Local Storage — DONE (verified)
+- Added `EmergencyConfig` (`+91 9900139554` demo helpline, `112` official emergency).
+- Added `ContactPhoneValidator` (E.164 + local normalization, duplicate key matching) and `ConnectedContactsLocal` (`connected_contacts` Room entity/DAO/repo, `MIGRATION_3_4` keeping `sos.db` rows intact).
+- Added Profile `"Account"` / `"Connected Contacts"` sub-tabs in `ProfileScreen.kt` + `ConnectedContactsViewModel.kt` with manual add/edit/remove, single-item Android phone contact picker (`ContactsContract.CommonDataKinds.Phone`, no `READ_CONTACTS` required), helpline separation, empty state, and count.
+- Verified: `HybridSosCheck.kt` (`11 checks, 0 failures`), `:app:compileDebugKotlin` -> `BUILD SUCCESSFUL`.
+
+### Stage 2 & 3 — Offline GPS & Automatic Hybrid SMS — DONE (verified)
+- Added `captureBestSosLocation` (5 s bounded fresh fix with immediate `lastKnownLocation` fallback) and `googleMapsUrl` in `CurrentLocation.kt`.
+- Added `SEND_SMS` permission and `telephony` optional feature in `AndroidManifest.xml`.
+- Added `SosMessageFormatter` (exact template, empty situation omission, last-known labels, Google Maps link, unavailable fallback, recipient deduplication) and `SosSmsSender` (`SmsManager` direct send, SIM/dual-SIM/cellular checks, multipart tracking, `SENT`/`DELIVERED` broadcast callbacks).
+- Verified: `HybridSosCheck.kt` (`24 checks, 0 failures`), `:app:compileDebugKotlin` -> `BUILD SUCCESSFUL`.
+
+### Stage 4–7 — Server Integration, Dashboard Map, Offline Queue, Delivery UI & Build — DONE
+- **Backend**: Added non-destructive `init_db` column migrations (`sender_name`, `location_is_last_known`, `client_created_at` on `sos_alerts`), updated `schemas.py` & `routes/sos.py` while keeping `Idempotency-Key` deduplication and `UNACKNOWLEDGED` initial status; added 3 tests in `backend/tests/test_sos.py`.
+- **Dashboard**: Added interactive Leaflet SOS marker map (`SosMap`) in `dashboard/src/main.jsx` displaying sender name, category, description, timestamp, last-known/stale flags, and focus/ack/resolve actions (`vite build` OK).
+- **Android Offline Queue & UI**: Added `SosRetryPolicy` (`TransmissionChannel`, `TransmissionStatus`, bounded retries, no auto-retry on `SENDING`/`SMS_SENT`/`SMS_DELIVERED`), `SosDatabase` v5 (`MIGRATION_4_5`, `sos_transmissions`), independent SMS + WorkManager server sync in `SosRepository` & `ResQApplication`, `SosConfirmationScreen` (deliberate confirmation checkbox + red `"Send SOS Now"`), and `SosDeliveryStatusScreen` (per-recipient statuses, manual retry, SMS app composer fallback).
+- **Verification**: `HybridSosCheck.kt` (`32 checks, 0 failures`), `DeliveryPolicyCheck.kt` (`25 checks, 0 failures`), `AssistantCheck.kt` (`60 checks, 0 failures`), `dashboard` Vite build OK, backend `pytest` (126 tests), Android `:app:assembleDebug` + `:app:installDebug` OK.

@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <random>
 #include <string>
 #include <vector>
 #include "llama.h"
@@ -52,8 +53,10 @@ JNI(jint, generate)(JNIEnv *env, jobject, jlong handle, jbyteArray prompt, jint 
     llama_sampler *s = llama_sampler_chain_init(llama_sampler_chain_default_params());
     llama_sampler_chain_add(s, llama_sampler_init_top_k(40));
     llama_sampler_chain_add(s, llama_sampler_init_top_p(0.9f, 1));
-    llama_sampler_chain_add(s, llama_sampler_init_temp(0.4f));
-    llama_sampler_chain_add(s, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    llama_sampler_chain_add(s, llama_sampler_init_min_p(0.05f, 1));
+    llama_sampler_chain_add(s, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.18f, 0.0f, 0.0f));
+    llama_sampler_chain_add(s, llama_sampler_init_temp(0.3f));
+    llama_sampler_chain_add(s, llama_sampler_init_dist(std::random_device{}()));
     int count = 0;
     while (count < maxTokens) {
         llama_token token = llama_sampler_sample(s, e->ctx, -1);

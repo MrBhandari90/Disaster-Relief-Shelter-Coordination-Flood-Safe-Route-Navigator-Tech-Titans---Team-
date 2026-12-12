@@ -70,7 +70,7 @@ object LocalLlm : ComponentCallbacks2 {
         val out = ByteArrayOutputStream()
         status.value = ModelStatus.GENERATING
         try {
-            val result = LlamaNative.generate(handle, prompt.toByteArray(), 256, PieceSink {
+            val result = LlamaNative.generate(handle, prompt.toByteArray(), 140, PieceSink {
                 if (it.isNotEmpty()) { out.write(it); onText(out.toString("UTF-8").trimEnd('\uFFFD')) }
                 job.isActive
             })

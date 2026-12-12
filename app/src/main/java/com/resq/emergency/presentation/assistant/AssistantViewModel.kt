@@ -60,7 +60,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val id = owner.value ?: return
         val shown = (topic?.label ?: text.trim()).take(MAX_INPUT_CHARS)
         if (shown.isEmpty() || _busy.value) return
-        val history = messages.value.filter { it.fromUser || it.text.startsWith(AI_LABEL) }.takeLast(6)
+        val history = messages.value.filter { it.fromUser || it.text.startsWith(AI_LABEL) }.takeLast(4)
         _busy.value = true
         job = viewModelScope.launch {
             var partial = ""
@@ -98,10 +98,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     /** Qwen ChatML. Control markers are stripped from all inserted text. */
     private fun prompt(history: List<UiMessage>, question: String): String {
         fun turn(role: String, text: String) = "<|im_start|>$role\n${text.replace("<|", "").replace("|>", "")}<|im_end|>\n"
-        val system = "You are ResQ, an offline disaster assistant. Answer concisely. You have no live data: never state " +
-            "current flood, road or shelter conditions, rescue arrival times, or that a message was delivered."
+        val system = "Give direct, practical emergency and disaster safety steps for the user's situation. " +
+            "Reply in one short paragraph of 3 to 4 sentences in plain text without bullet points. " +
+            "Never introduce yourself, never say a name, and never ask for more details when a situation is given. " +
+            "Do not invent live road, shelter, or rescue status. For life-threatening danger, tell the user to call 112."
         return turn("system", system) +
-            history.joinToString("") { turn(if (it.fromUser) "user" else "assistant", it.text.removePrefix(AI_LABEL).take(600)) } +
+            history.joinToString("") { turn(if (it.fromUser) "user" else "assistant", it.text.removePrefix(AI_LABEL).take(400)) } +
             turn("user", question) + "<|im_start|>assistant\n"
     }
 

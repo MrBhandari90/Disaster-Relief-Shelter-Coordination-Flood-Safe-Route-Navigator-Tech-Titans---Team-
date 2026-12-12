@@ -8,6 +8,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.resq.emergency.core.ui.Call112Button
 import com.resq.emergency.core.ui.ScreenColumn
 import com.resq.emergency.presentation.auth.*
 
@@ -30,10 +31,15 @@ fun ResQRoot(auth: AuthViewModel = viewModel()) {
                         Button(onClick = auth::restore) { Text("Retry") }
                         TextButton(onClick = auth::logout) { Text("Log out") }
                     }
-                    Session.SignedOut -> if (registering) {
-                        BackHandler { show(false) }
-                        RegisterScreen(form, auth::register) { show(false) }
-                    } else LoginScreen(form, auth::login) { show(true) }
+                    Session.SignedOut -> Column {
+                        Box(Modifier.weight(1f)) {
+                            if (registering) {
+                                BackHandler { show(false) }
+                                RegisterScreen(form, auth::register) { show(false) }
+                            } else LoginScreen(form, auth::login) { show(true) }
+                        }
+                        Call112Button()
+                    }
                     else -> ScreenColumn("ResQ") { CircularProgressIndicator() }
                 }
             }

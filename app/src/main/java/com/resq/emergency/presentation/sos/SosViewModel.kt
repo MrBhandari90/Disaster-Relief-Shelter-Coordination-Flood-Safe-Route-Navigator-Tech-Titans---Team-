@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.resq.emergency.ResQApplication
 import com.resq.emergency.data.currentLocation
+import com.resq.emergency.data.offline.Outcome
 import com.resq.emergency.data.sos.*
 import com.resq.emergency.data.userMessage
 import kotlinx.coroutines.CancellationException
@@ -103,6 +104,7 @@ class SosViewModel(app: Application) : AndroidViewModel(app) {
                 _form.update { it.copy(message = when (outcome) {
                     Outcome.RECEIVED -> null
                     Outcome.RETRY_LATER -> "Saved locally — not sent. ResQ will retry when a connection is available."
+                    Outcome.PAUSED -> "Saved locally — not sent. Sign in again to send it."
                     Outcome.STOP -> "The server did not accept this alert. See the details below."
                 }) }
                 if (outcome == Outcome.RETRY_LATER) repository.schedule()

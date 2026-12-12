@@ -19,6 +19,7 @@ fun HomeScreen(onOpenShelters: () -> Unit, viewModel: HomeViewModel = viewModel(
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
+        EmergencyContacts()
         InfoCard("Emergency status", "Not connected. ResQ cannot show live alerts yet.")
         Text("Quick actions", style = MaterialTheme.typography.titleMedium)
         UnavailableButton("Report road hazard (unavailable)")

@@ -1,17 +1,51 @@
 package com.resq.emergency
 
 import android.app.Application
+import androidx.room.Room
 import com.resq.emergency.data.*
+import com.resq.emergency.data.assistant.ChatHistory
+import com.resq.emergency.data.assistant.MIGRATION_2_3
+import com.resq.emergency.data.offline.*
+import com.resq.emergency.data.sos.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class ResQApplication : Application() {
     val session by lazy { SessionStore(this) }
-    private val api by lazy { createApi(BuildConfig.BASE_URL, session) }
-    val routes by lazy { RouteRepository(api) }
-    val hazards by lazy { HazardRepository(api) }
-    private val sosDb by lazy {
-        androidx.room.Room.databaseBuilder(this, com.resq.emergency.data.sos.SosDatabase::class.java, "sos.db").build()
+    private val _serverReachable = MutableStateFlow<Boolean?>(null)
+    /** Result of the last request to the ResQ server; null before the first one. */
+    val serverReachable = _serverReachable.asStateFlow()
+    private val api by lazy { createApi(BuildConfig.BASE_URL, session) { _serverReachable.value = it } }
+    private val db by lazy {
+        Room.databaseBuilder(this, SosDatabase::class.java, "sos.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     }
-    val sos by lazy { com.resq.emergency.data.sos.SosRepository(this, api, sosDb.dao()) }
-    val auth by lazy { AuthRepository(api, session) }
-    val shelters by lazy { ShelterRepository(api, filesDir.resolve("shelters.json")) }
+    private val cache by lazy { OfflineCache(db.cache()) }
+    val routes by lazy { RouteRepository(api, cache) }
+    val hazards by lazy { HazardRepository(api, cache) }
+    val sos by lazy { SosRepository(this, api, session, db.dao()) }
+    val hazardOutbox by lazy { HazardOutbox(api, session, db.hazards()) { sos.schedule() } }
+    val chat by lazy { ChatHistory(db.chat()) }
+    val auth by lazy { AuthRepository(api, session, cache) }
+    val shelters by lazy { ShelterRepository(api, cache, filesDir.resolve("shelters.json")) }
+
+    /** Foreground catch-up: send what is queued, then refresh caches. Failures keep old data. */
+    suspend fun sync() {
+        val steps = listOf<suspend () -> Unit>(
+            { sos.sendAllPending() },
+            { hazardOutbox.sendAllPending() },
+            { shelters.refreshAll() },
+            { hazards.refreshVerified() },
+            { sos.refreshStatuses() },
+        )
+        for (step in steps) {
+            try {
+                step()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The next run tries again.
+            }
+        }
+    }
 }

@@ -5,24 +5,28 @@ Visibility: everyone sees active VERIFIED reports. Signed-in users also see PEND
 and administrators can read a report that is not public. Reporter identity is exposed only
 to administrators, and only as an opaque id.
 """
+import re
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import active_user, bearer, require_roles
 from app.core.security import read_token
 from app.db.session import get_db
-from app.models import (TRANSITIONS, HazardCategory, HazardEvent, HazardReport, ReportStatus,
-                        Role, User, now)
+from app.models import (TRANSITIONS, HazardCategory, HazardEvent, HazardReport, HazardSubmission,
+                        ReportStatus, Role, User, now)
 from app.routing.db_hazards import current_revision
 from app.schemas import (AdminHazardOut, HazardCreate, HazardEventOut, HazardList, HazardOut,
                          MyHazardList, MyHazardOut, OptionalReasonBody, ReasonBody, VerifyBody)
 
 router = APIRouter(prefix="/hazards", tags=["hazards"])
 MAX_LIST = 500
+KEY = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+CONTENT = ("category", "severity", "description", "latitude", "longitude")
 
 
 def naive_utc(value: datetime | None = None) -> datetime:
@@ -60,9 +64,28 @@ def sweep_expired(db: Session) -> None:
         db.commit()
 
 
+def _replay(db: Session, user: User, key: str, data: HazardCreate) -> HazardReport | None:
+    """The report already stored under this user's key, or None."""
+    seen = db.get(HazardSubmission, (user.id, key))
+    if seen is None:
+        return None
+    report = db.get(HazardReport, seen.report_id)
+    if any(getattr(report, f) != getattr(data, f) for f in CONTENT):
+        raise HTTPException(409, "This Idempotency-Key was already used for a different report")
+    return report
+
+
 @router.post("", status_code=201, response_model=MyHazardOut)
-def submit(data: HazardCreate, request: Request, db: Session = Depends(get_db),
-           user: User = Depends(active_user)):
+def submit(data: HazardCreate, request: Request, response: Response, db: Session = Depends(get_db),
+           user: User = Depends(active_user),
+           idempotency_key: str | None = Header(alias="Idempotency-Key", default=None)):
+    if idempotency_key is not None:
+        if not KEY.match(idempotency_key):
+            raise HTTPException(422, "Idempotency-Key must be 8-64 letters, digits, - or _")
+        # Checked before the rate limit: a retry creates nothing.
+        if existing := _replay(db, user, idempotency_key, data):
+            response.status_code = 200
+            return existing
     settings = request.app.state.settings
     window = timedelta(seconds=settings.hazard_rate_limit_window_s)
     recent = db.scalar(select(func.count()).select_from(HazardReport).where(
@@ -70,12 +93,26 @@ def submit(data: HazardCreate, request: Request, db: Session = Depends(get_db),
     if recent >= settings.hazard_rate_limit_count:
         raise HTTPException(429, "Too many hazard reports. Please try again later.",
                             {"Retry-After": str(settings.hazard_rate_limit_window_s)})
-    report = HazardReport(reporter_id=user.id, status=ReportStatus.PENDING, **data.model_dump())
+    report = HazardReport(reporter_id=user.id, status=ReportStatus.PENDING,
+                          **data.model_dump(include=set(CONTENT)))
     db.add(report)
     db.flush()
+    note = "Submitted"
+    if data.observed_at:
+        note += f"; observed on device at {naive_utc(data.observed_at):%Y-%m-%d %H:%M:%S} UTC"
     db.add(HazardEvent(report_id=report.id, from_status=None, to_status=ReportStatus.PENDING,
-                       actor_id=user.id, reason="Submitted"))
-    db.commit()
+                       actor_id=user.id, reason=note))
+    if idempotency_key is not None:
+        db.add(HazardSubmission(reporter_id=user.id, idempotency_key=idempotency_key,
+                                report_id=report.id))
+    try:
+        db.commit()
+    except IntegrityError:  # a concurrent retry won the race
+        db.rollback()
+        if idempotency_key and (existing := _replay(db, user, idempotency_key, data)):
+            response.status_code = 200
+            return existing
+        raise
     return report
 
 

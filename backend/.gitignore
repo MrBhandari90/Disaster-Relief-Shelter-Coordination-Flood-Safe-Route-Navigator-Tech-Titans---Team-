@@ -9,3 +9,5 @@ htmlcov/
 data/
 *.db
 *.sqlite3
+data/demo/
+cache/

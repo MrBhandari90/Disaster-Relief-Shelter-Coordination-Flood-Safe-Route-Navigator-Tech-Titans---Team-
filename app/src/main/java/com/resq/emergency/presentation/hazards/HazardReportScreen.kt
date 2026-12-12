@@ -16,6 +16,9 @@ import com.resq.emergency.core.theme.Spacing
 import com.resq.emergency.core.ui.InfoCard
 import com.resq.emergency.core.ui.ScreenColumn
 import com.resq.emergency.data.Hazard
+import com.resq.emergency.data.sos.Delivery
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 
 private val LOCATION_PERMISSIONS = arrayOf(
@@ -38,6 +41,7 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
     val context = LocalContext.current
     val form by viewModel.form.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val queued by viewModel.queued.collectAsStateWithLifecycle()
     var askLocation by remember { mutableStateOf(false) }
     var denied by remember { mutableStateOf(false) }
 
@@ -62,12 +66,7 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
         )
 
-        form.submitted?.let {
-            InfoCard(
-                "Report received by the server",
-                "Status: ${statusLabel(it.status)}\n${categoryLabel(it.category)} · ${it.details()}",
-            )
-        }
+        form.result?.let { InfoCard("Your report", it) }
 
         Text("Category", style = MaterialTheme.typography.titleMedium)
         Chips(CATEGORIES, form.category, viewModel::setCategory)
@@ -126,6 +125,21 @@ fun HazardReportScreen(viewModel: HazardViewModel, onPickOnMap: () -> Unit) {
             Text(if (form.submitting) "Submitting…" else "Submit report")
         }
         if (form.submitting) LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        val unsent = queued.filter { it.delivery != Delivery.RECEIVED }
+        if (unsent.isNotEmpty()) Text("Not yet received (${unsent.size})", style = MaterialTheme.typography.titleMedium)
+        unsent.forEach { item ->
+            InfoCard(
+                categoryLabel(item.category) + " · " +
+                    if (item.delivery == Delivery.FAILED) "Refused by server" else "Saved locally — not sent",
+                listOfNotNull(
+                    item.description,
+                    "Observed: " + DateFormat.getDateTimeInstance().format(Date(item.observedAtMs)),
+                    item.lastError?.let { "Last attempt: $it" },
+                ).joinToString("\n"),
+            )
+            OutlinedButton(onClick = { viewModel.retry(item.id) }) { Text("Retry now") }
+        }
 
         HorizontalDivider()
         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

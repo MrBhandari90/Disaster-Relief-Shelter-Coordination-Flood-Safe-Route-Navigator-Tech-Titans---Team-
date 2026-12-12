@@ -143,6 +143,16 @@ class HazardReport(Timestamps, Base):
     expires_at: Mapped[datetime | None]
 
 
+class HazardSubmission(Base):
+    """Idempotency record for a report sent by a retrying client. A separate table, so
+    existing databases gain it through create_all without altering hazard_reports."""
+
+    __tablename__ = "hazard_submissions"
+    reporter_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    idempotency_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    report_id: Mapped[str] = mapped_column(ForeignKey("hazard_reports.id"), unique=True)
+
+
 class HazardEvent(Base):
     """Append-only history of status changes. actor_id is None for automatic expiry."""
 

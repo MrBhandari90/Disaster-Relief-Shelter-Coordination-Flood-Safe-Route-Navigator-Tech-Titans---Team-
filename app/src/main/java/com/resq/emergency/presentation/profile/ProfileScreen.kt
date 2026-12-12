@@ -8,5 +8,6 @@ import com.resq.emergency.data.User
 @Composable
 fun ProfileScreen(user: User, onLogout: () -> Unit) = ScreenColumn("Profile") {
     InfoCard(user.fullName, "${user.email}\nRole: ${user.role}")
+    Text("Unsent SOS alerts and reports stay on this phone after logout. They are sent only after you sign in to this account again.")
     Button(onClick = onLogout) { Text("Log out") }
 }

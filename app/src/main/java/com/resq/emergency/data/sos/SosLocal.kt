@@ -1,6 +1,11 @@
 package com.resq.emergency.data.sos
 
 import androidx.room.*
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.resq.emergency.data.assistant.ChatDao
+import com.resq.emergency.data.assistant.ChatEntity
+import com.resq.emergency.data.offline.*
 import kotlinx.coroutines.flow.Flow
 
 /** Local delivery state. Rescue state (acknowledged, resolved…) comes only from the server. */
@@ -43,7 +48,28 @@ interface SosDao {
     suspend fun received(): List<SosEntity>
 }
 
-@Database(entities = [SosEntity::class], version = 1, exportSchema = false)
+/** The app's one database. The class and file keep their names so queued alerts survive. */
+@Database(entities = [SosEntity::class, CacheEntry::class, PendingHazard::class, ChatEntity::class], version = 3, exportSchema = false)
 abstract class SosDatabase : RoomDatabase() {
     abstract fun dao(): SosDao
+    abstract fun cache(): CacheDao
+    abstract fun hazards(): PendingHazardDao
+    abstract fun chat(): ChatDao
+}
+
+/** Adds tables only; existing SOS rows are untouched. */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `cache` (`key` TEXT NOT NULL, `json` TEXT NOT NULL, " +
+                "`savedAtMs` INTEGER NOT NULL, PRIMARY KEY(`key`))",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `pending_hazards` (`id` TEXT NOT NULL, `ownerId` TEXT NOT NULL, " +
+                "`category` TEXT NOT NULL, `severity` TEXT NOT NULL, `description` TEXT NOT NULL, " +
+                "`latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `accuracyM` INTEGER, " +
+                "`observedAtMs` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, `delivery` TEXT NOT NULL, " +
+                "`attempts` INTEGER NOT NULL, `lastError` TEXT, `serverId` TEXT, PRIMARY KEY(`id`))",
+        )
+    }
 }

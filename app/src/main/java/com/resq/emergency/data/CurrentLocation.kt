@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Looper
 import androidx.core.location.LocationListenerCompat
@@ -18,10 +20,16 @@ import kotlinx.coroutines.withTimeoutOrNull
 @SuppressLint("MissingPermission")
 suspend fun currentLocation(context: Context, fineGranted: Boolean): Location? {
     val manager = context.getSystemService(LocationManager::class.java)
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val offline = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true
+    val gps = if (fineGranted) LocationManager.GPS_PROVIDER else null
     val provider = listOfNotNull(
+        // Without internet the satellite receiver is the dependable source.
+        if (offline) gps else null,
         if (Build.VERSION.SDK_INT >= 31) LocationManager.FUSED_PROVIDER else null,
         LocationManager.NETWORK_PROVIDER,
-        if (fineGranted) LocationManager.GPS_PROVIDER else null,
+        gps,
     ).firstOrNull { it in manager.allProviders && manager.isProviderEnabled(it) } ?: return null
 
     return withTimeoutOrNull(30_000) {

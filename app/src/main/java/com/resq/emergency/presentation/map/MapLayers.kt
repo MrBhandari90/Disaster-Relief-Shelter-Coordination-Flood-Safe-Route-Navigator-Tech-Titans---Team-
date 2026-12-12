@@ -23,6 +23,7 @@ import org.maplibre.geojson.Point
 
 const val SHELTER_LAYER = "resq-shelters"
 private const val SHELTERS = "resq-shelter-source"
+private const val SELECTED_SHELTERS = "resq-selected-shelter-source"
 private const val USER = "resq-user-source"
 private const val ROUTE = "resq-route-source"
 private const val DESTINATION = "resq-destination-source"
@@ -100,6 +101,7 @@ private fun symbols(layerId: String, sourceId: String) = SymbolLayer(layerId, so
 fun Style.addResQLayers(density: Float) {
     Marker.entries.forEach { addImage(it.name, markerBitmap(it, density)) }
     addSource(GeoJsonSource(SHELTERS))
+    addSource(GeoJsonSource(SELECTED_SHELTERS))
     addSource(GeoJsonSource(USER))
     addSource(GeoJsonSource(ROUTE))
     addSource(GeoJsonSource(DESTINATION))
@@ -119,6 +121,13 @@ fun Style.addResQLayers(density: Float) {
         PropertyFactory.circleStrokeWidth(3f),
         PropertyFactory.circleStrokeColor("#111111"),
     ))
+    addLayer(CircleLayer("resq-selected", SELECTED_SHELTERS).withProperties(
+        PropertyFactory.circleRadius(22f),
+        PropertyFactory.circleColor("#1565C0"),
+        PropertyFactory.circleOpacity(0.25f),
+        PropertyFactory.circleStrokeWidth(2.5f),
+        PropertyFactory.circleStrokeColor("#1565C0"),
+    ))
     addLayer(symbols(HAZARD_LAYER, HAZARDS))
     addLayer(symbols(SHELTER_LAYER, SHELTERS))
     addLayer(symbols("resq-pin", PIN))
@@ -136,6 +145,13 @@ fun Style.showShelters(shelters: List<Shelter>) {
             .apply { addStringProperty("id", it.id) }
     }
     getSourceAs<GeoJsonSource>(SHELTERS)?.setGeoJson(FeatureCollection.fromFeatures(features))
+}
+
+fun Style.showSelectedShelters(shelters: List<Shelter>) {
+    val features = shelters.filter { it.hasValidLocation }.map {
+        Feature.fromGeometry(Point.fromLngLat(it.longitude!!, it.latitude!!))
+    }
+    getSourceAs<GeoJsonSource>(SELECTED_SHELTERS)?.setGeoJson(FeatureCollection.fromFeatures(features))
 }
 
 fun Style.showUser(latitude: Double?, longitude: Double?) {

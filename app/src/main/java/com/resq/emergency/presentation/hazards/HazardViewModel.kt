@@ -7,11 +7,18 @@ import com.resq.emergency.ResQApplication
 import com.resq.emergency.data.Hazard
 import com.resq.emergency.data.HazardRequest
 import com.resq.emergency.data.currentLocation
+import com.resq.emergency.data.offline.Outcome
+import com.resq.emergency.data.offline.PendingHazard
 import com.resq.emergency.data.userMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -37,7 +44,14 @@ fun statusLabel(status: String) = when (status) {
     else -> status
 }
 
-data class Place(val latitude: Double, val longitude: Double, val fromGps: Boolean, val accuracyM: Int?)
+data class Place(
+    val latitude: Double,
+    val longitude: Double,
+    val fromGps: Boolean,
+    val accuracyM: Int?,
+    /** When the position was taken or the pin placed; kept with a queued report. */
+    val capturedAtMs: Long = System.currentTimeMillis(),
+)
 
 data class HazardMapState(
     val items: List<Hazard> = emptyList(),
@@ -47,6 +61,8 @@ data class HazardMapState(
     val error: String? = null,
     val truncated: Boolean = false,
     val loadedAt: Long? = null,
+    /** True when the hazards shown were saved earlier rather than just downloaded. */
+    val fromCache: Boolean = false,
 )
 
 data class ReportForm(
@@ -57,8 +73,8 @@ data class ReportForm(
     val locating: Boolean = false,
     val submitting: Boolean = false,
     val error: String? = null,
-    /** The report exactly as the server returned it after a successful submission. */
-    val submitted: Hazard? = null,
+    /** What happened to the last saved report. */
+    val result: String? = null,
     /** True while the map screen is waiting for the user to tap a pin position. */
     val pinMode: Boolean = false,
     val pinDraft: Place? = null,
@@ -76,6 +92,7 @@ data class HistoryState(
     val loaded: Boolean = false,
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 /** Shared by the map and the report screens, so it lives at activity level. */
 class HazardViewModel(app: Application) : AndroidViewModel(app) {
     private val repository = (app as ResQApplication).hazards
@@ -90,6 +107,27 @@ class HazardViewModel(app: Application) : AndroidViewModel(app) {
     private var viewport: DoubleArray? = null // minLat, maxLat, minLon, maxLon
     private var loadJob: Job? = null
     private var locateJob: Job? = null
+
+    private val outbox = (app as ResQApplication).hazardOutbox
+    private val owner = MutableStateFlow<String?>(null)
+    /** This account's saved reports that the server has not confirmed. Never drawn on the map. */
+    val queued = owner.filterNotNull().flatMapLatest { outbox.observe(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList<PendingHazard>())
+
+    fun bind(userId: String) {
+        if (owner.value == userId) return
+        // Another account must not see the previous one's draft or history.
+        _form.value = ReportForm()
+        _history.value = HistoryState()
+        owner.value = userId
+    }
+
+    fun retry(id: String) {
+        viewModelScope.launch {
+            outbox.retry(id)
+            loadHistory()
+        }
+    }
 
     // ---- map data ----
 
@@ -117,7 +155,16 @@ class HazardViewModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 // Keep the last data on screen, but say it could not be refreshed.
-                _map.update { it.copy(loading = false, error = "Hazard data could not be refreshed. ${e.userMessage()}") }
+                val saved = if (_map.value.items.isEmpty()) repository.cachedVerified() else null
+                _map.update {
+                    it.copy(
+                        items = saved?.value ?: it.items,
+                        loadedAt = saved?.savedAtMs ?: it.loadedAt,
+                        fromCache = true,
+                        loading = false,
+                        error = "Hazard data could not be refreshed. ${e.userMessage()}",
+                    )
+                }
             }
         }
     }
@@ -179,28 +226,41 @@ class HazardViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelPin() = _form.update { it.copy(pinMode = false, pinDraft = null) }
 
+    /** Saves the report on this phone first, then tries to send it. */
     fun submit() {
         val f = _form.value
+        val userId = owner.value ?: return
         if (!f.canSubmit) return
-        _form.update { it.copy(submitting = true, error = null, submitted = null) }
+        _form.update { it.copy(submitting = true, error = null, result = null) }
         viewModelScope.launch {
             try {
-                val saved = repository.submit(
-                    HazardRequest(f.category!!, f.severity!!, f.description.trim(), f.place!!.latitude, f.place.longitude),
+                val place = f.place!!
+                val id = outbox.enqueue(
+                    userId,
+                    HazardRequest(f.category!!, f.severity!!, f.description.trim(), place.latitude, place.longitude),
+                    place.accuracyM, place.capturedAtMs,
                 )
-                // Success is shown only because the server returned the stored report.
-                _form.value = ReportForm(submitted = saved)
-                loadHistory()
-                reload()
+                _form.value = ReportForm(result = "Saved on this phone. Sending…")
+                val outcome = outbox.send(id)
+                _form.update {
+                    it.copy(result = when (outcome) {
+                        Outcome.RECEIVED -> "Received by the ResQ server. It is unconfirmed until reviewed."
+                        Outcome.RETRY_LATER -> "Saved locally — not sent. ResQ will retry."
+                        Outcome.PAUSED -> "Saved locally — not sent. Sign in again to send it."
+                        Outcome.STOP -> "The server did not accept this report. See the details below."
+                    })
+                }
+                if (outcome == Outcome.RECEIVED) {
+                    loadHistory()
+                    reload()
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _form.update { it.copy(submitting = false, error = "Not submitted. ${e.userMessage()}") }
+                _form.update { it.copy(submitting = false, error = "Could not save the report. ${e.userMessage()}") }
             }
         }
     }
-
-    fun dismissResult() = _form.update { it.copy(submitted = null) }
 
     fun loadHistory() {
         _history.update { it.copy(loading = true, error = null) }

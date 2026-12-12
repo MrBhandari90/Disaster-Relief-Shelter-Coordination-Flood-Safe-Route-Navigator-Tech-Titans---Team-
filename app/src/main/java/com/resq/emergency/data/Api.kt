@@ -91,6 +91,8 @@ data class HazardRequest(
     val description: String,
     val latitude: Double,
     val longitude: Double,
+    /** ISO-8601 UTC device time of the observation. */
+    @SerializedName("observed_at") val observedAt: String? = null,
 )
 
 data class SosRequest(
@@ -119,22 +121,42 @@ interface ResQApi {
     ): HazardPage
     @GET("api/v1/hazards/revision") suspend fun hazardRevision(): HazardRevision
     @GET("api/v1/hazards/mine") suspend fun myHazards(): MyHazardPage
-    @POST("api/v1/hazards") suspend fun submitHazard(@Body body: HazardRequest): Hazard
+    @POST("api/v1/hazards") suspend fun submitHazard(
+        @Header("Authorization") auth: String,
+        @Header("Idempotency-Key") key: String,
+        @Body body: HazardRequest,
+    ): Hazard
+    /** Used by the outbox, which pins one token for the account check and the send. */
+    @GET("api/v1/auth/me") suspend fun meAs(@Header("Authorization") auth: String): User
+    @GET("api/v1/hazards?min_lat=-90&max_lat=90&min_lon=-180&max_lon=180&status=VERIFIED&limit=500")
+    suspend fun verifiedHazards(): HazardPage
     @POST("api/v1/sos") suspend fun sendSos(
+        @Header("Authorization") auth: String,
         @Header("Idempotency-Key") key: String,
         @Body body: SosRequest,
     ): SosReceipt
     @GET("api/v1/sos/mine") suspend fun mySos(): List<SosReceipt>
     @POST("api/v1/routes/nearest-shelter") suspend fun nearestShelterRoute(@Body body: RouteRequest): Route
+    @POST("api/v1/routes/to-shelter/{shelterId}") suspend fun toShelterRoute(
+        @Path("shelterId") shelterId: String,
+        @Body body: RouteRequest,
+    ): Route
 }
 
-fun createApi(baseUrl: String, session: SessionStore): ResQApi {
+fun createApi(baseUrl: String, session: SessionStore, onReachable: (Boolean) -> Unit = {}): ResQApi {
     val client = OkHttpClient.Builder().addInterceptor { chain ->
-        val token = runBlocking { session.token() }
+        val pinned = chain.request().header("Authorization")?.removePrefix("Bearer ")
+        val token = pinned ?: runBlocking { session.token() }
         val request = chain.request().newBuilder()
             .apply { if (token != null) header("Authorization", "Bearer $token") }
             .build()
-        val response = chain.proceed(request)
+        val response = try {
+            chain.proceed(request)
+        } catch (e: java.io.IOException) {
+            if (!chain.call().isCanceled()) onReachable(false)
+            throw e
+        }
+        onReachable(true)
         // Clear only if the rejected token is still the stored one.
         if (response.code == 401 && token != null) runBlocking { session.clearIf(token) }
         response

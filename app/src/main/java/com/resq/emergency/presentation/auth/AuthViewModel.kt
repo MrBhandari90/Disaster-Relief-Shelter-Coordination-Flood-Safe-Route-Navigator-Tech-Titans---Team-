@@ -48,7 +48,11 @@ class AuthViewModel(app: Application) : AndroidViewModel(app) {
                 if (e is HttpException && (e.code() == 401 || e.code() == 403)) {
                     repository.logout()
                     Session.SignedOut
-                } else Session.Unverified(e.userMessage())
+                } else {
+                    // Server unreachable: open with the saved profile so offline data and SOS work.
+                    repository.cachedUser()?.let { Session.SignedIn(it) }
+                        ?: Session.Unverified(e.userMessage())
+                }
             }
         }
     }

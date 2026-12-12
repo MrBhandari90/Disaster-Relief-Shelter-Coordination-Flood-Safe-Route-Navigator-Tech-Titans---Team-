@@ -33,7 +33,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.resq.emergency.BuildConfig
 import com.resq.emergency.core.theme.Spacing
 import com.resq.emergency.core.ui.InfoCard
+import com.resq.emergency.data.Shelter
 import com.resq.emergency.data.currentLocation
+import com.resq.emergency.data.offline.HAZARD_STALE_MS
+import com.resq.emergency.data.offline.ROUTE_STALE_MS
+import com.resq.emergency.data.offline.SHELTER_STALE_MS
+import com.resq.emergency.data.offline.isStale
 import com.resq.emergency.presentation.hazards.HazardViewModel
 import com.resq.emergency.presentation.hazards.categoryLabel
 import com.resq.emergency.presentation.hazards.details
@@ -58,8 +63,14 @@ private val PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_FINE_LOCATION,
 )
 
+private sealed interface RouteTarget {
+    data object Nearest : RouteTarget
+    data class ToShelter(val shelter: Shelter) : RouteTarget
+}
+
 @Composable
 fun MapScreen(
+    userId: String,
     onOpenShelters: () -> Unit,
     hazards: HazardViewModel,
     onReportHazard: () -> Unit,
@@ -72,12 +83,15 @@ fun MapScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val routeState by routes.state.collectAsStateWithLifecycle()
     val route = routeState.route
+    LaunchedEffect(userId) { routes.bind(userId) }
     val hazardState by hazards.map.collectAsStateWithLifecycle()
     val form by hazards.form.collectAsStateWithLifecycle()
     var tappedHazards by remember { mutableStateOf<List<String>>(emptyList()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    var askRoute by remember { mutableStateOf(false) }
+    var askRouteFor by remember { mutableStateOf<RouteTarget?>(null) }
+    var pendingRouteTarget by remember { mutableStateOf<RouteTarget?>(null) }
+    var showPack by remember { mutableStateOf(false) }
     var headcount by remember { mutableStateOf("") }
     val styleUrl = BuildConfig.MAP_STYLE_URL
 
@@ -141,8 +155,10 @@ fun MapScreen(
     val routePermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        val target = pendingRouteTarget
+        pendingRouteTarget = null
         if (context.granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            routes.find(parseHeadcount(headcount))
+            routes.find(parseHeadcount(headcount), (target as? RouteTarget.ToShelter)?.shelter?.id)
         } else {
             denied = true
             routes.fail("A route needs precise location permission. No route was calculated.")
@@ -150,7 +166,10 @@ fun MapScreen(
     }
 
     LaunchedEffect(routeState.origin) {
-        routeState.origin?.let { (latitude, longitude) -> me = LatLng(latitude, longitude) }
+        // A saved route's start is not where the user is now.
+        if (routeState.savedAt == null) {
+            routeState.origin?.let { (latitude, longitude) -> me = LatLng(latitude, longitude) }
+        }
     }
     LaunchedEffect(style, route) {
         val ready = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
@@ -187,6 +206,7 @@ fun MapScreen(
             while (true) {
                 delay(30_000)
                 hazards.poll()
+                viewModel.refresh()
             }
         }
     }
@@ -195,6 +215,10 @@ fun MapScreen(
         val revision = hazardState.revision ?: return@LaunchedEffect
         val used = routes.state.value.route?.safety?.hazardRevision
         if (used != null && used != revision) routes.recalculate()
+    }
+    // Fresh server data only: a destination that closed or filled up is routed again.
+    LaunchedEffect(state.fetchedAt, state.fromCache) {
+        if (!state.fromCache && state.fetchedAt != null) routes.checkDestination(state.shelters)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         if (locating?.isActive == true) locationMessage = null
@@ -218,6 +242,10 @@ fun MapScreen(
         }
     }
     LaunchedEffect(style, state.shelters) { style?.takeIf { it.isFullyLoaded }?.showShelters(state.shelters) }
+    LaunchedEffect(style, state.shelters, state.selectedIds) {
+        val highlighted = state.shelters.filter { it.id in state.selectedIds }
+        style?.takeIf { it.isFullyLoaded }?.showSelectedShelters(highlighted)
+    }
     LaunchedEffect(style, hazardState.items) { style?.takeIf { it.isFullyLoaded }?.showHazards(hazardState.items) }
     LaunchedEffect(style, form.pinDraft, form.place, form.pinMode) {
         val point = if (form.pinMode) form.pinDraft else form.place?.takeIf { !it.fromGps }
@@ -233,6 +261,8 @@ fun MapScreen(
                 if (state.loading) "Loading shelters…" else null,
                 state.error,
                 if (state.fromCache) "Saved shelter data from $savedAt. It may be outdated." else null,
+                if (state.fetchedAt?.let { isStale(it, System.currentTimeMillis(), SHELTER_STALE_MS) } == true)
+                    "Shelter data is stale." else null,
                 if (!state.loading && state.error == null && state.shelters.isEmpty()) "No shelters found." else null,
                 if (unmapped > 0) "$unmapped shelter(s) have no usable coordinates." else null,
             ).joinToString("\n").ifEmpty { "Shelters as of $savedAt" },
@@ -258,7 +288,10 @@ fun MapScreen(
                 if (hazardState.loading) "Loading hazards…" else null,
                 hazardState.error,
                 if (hazardState.truncated) "Too many hazards to show here. Zoom in to see all of them." else null,
-                hazardState.loadedAt?.let { "Hazards as of ${DateFormat.getTimeInstance().format(Date(it))}. Unconfirmed reports are not used for routing." },
+                hazardState.loadedAt?.let { "Hazards as of ${DateFormat.getDateTimeInstance().format(Date(it))}. Unconfirmed reports are not used for routing." },
+                if (hazardState.fromCache) "Showing saved hazards; newer ones may be missing." else null,
+                if (hazardState.loadedAt?.let { isStale(it, System.currentTimeMillis(), HAZARD_STALE_MS) } == true)
+                    "Hazard data is stale." else null,
             ).joinToString("\n"),
             style = MaterialTheme.typography.bodySmall,
             color = if (hazardState.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -266,6 +299,9 @@ fun MapScreen(
         Row {
             TextButton(onClick = hazards::reload, enabled = !hazardState.loading) { Text("Refresh hazards") }
             TextButton(onClick = onReportHazard) { Text("Report hazard") }
+            if (offlinePackAllowed && styleUrl.isNotBlank()) {
+                TextButton(onClick = { showPack = true }) { Text("Offline map") }
+            }
         }
         if (form.pinMode) {
             Text(
@@ -288,7 +324,7 @@ fun MapScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.s)) {
-            Button(onClick = { askRoute = true }, enabled = !routeState.loading) {
+            Button(onClick = { askRouteFor = RouteTarget.Nearest }, enabled = !routeState.loading) {
                 Text("Find nearest safe shelter")
             }
             if (route != null || routeState.loading || routeState.error != null) {
@@ -298,6 +334,15 @@ fun MapScreen(
         if (routeState.loading) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             Text("Calculating route…", style = MaterialTheme.typography.bodySmall)
+        }
+        routeState.savedAt?.let {
+            val old = isStale(it, System.currentTimeMillis(), ROUTE_STALE_MS)
+            Text(
+                "CACHED ROUTE saved ${DateFormat.getDateTimeInstance().format(Date(it))}" +
+                    (if (old) " (stale)" else "") +
+                    ". It starts where you were then and is not checked against newer hazards. Not guaranteed safe.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium,
+            )
         }
         routeState.notice?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         routeState.error?.let {
@@ -359,18 +404,61 @@ fun MapScreen(
         // Overlapping markers are all listed. The capped height keeps the map usable.
         val selected = state.shelters.filter { it.id in state.selectedIds }
         if (selected.isNotEmpty()) {
-            Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                TextButton(onClick = { viewModel.select(emptyList()) }) { Text("Close details") }
-                selected.forEach { InfoCard(it.title(), it.details()) }
+            Column(
+                Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(Spacing.s),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (selected.size == 1) "Selected shelter" else "${selected.size} shelters here",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    TextButton(onClick = { viewModel.select(emptyList()) }) { Text("Close details") }
+                }
+                selected.forEach { shelter ->
+                    InfoCard(shelter.title(), shelter.details()) {
+                        val canRoute = shelter.isOpen && shelter.hasValidLocation
+                        Button(
+                            onClick = { askRouteFor = RouteTarget.ToShelter(shelter) },
+                            enabled = canRoute && !routeState.loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Get nearest & safest path")
+                        }
+                        if (!shelter.hasValidLocation) {
+                            Text(
+                                "Route unavailable: this shelter has no usable coordinates.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        } else if (!shelter.isOpen) {
+                            Text(
+                                "Route unavailable: this shelter is marked closed.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 
-    if (askRoute) {
+    if (showPack) OfflinePackDialog(map?.projection?.visibleRegion?.latLngBounds) { showPack = false }
+
+    askRouteFor?.let { target ->
         val valid = headcount.isBlank() || parseHeadcount(headcount) != null
+        val dialogTitle = when (target) {
+            RouteTarget.Nearest -> "Find a shelter route"
+            is RouteTarget.ToShelter -> "Safest path to ${target.shelter.name}"
+        }
         AlertDialog(
-            onDismissRequest = { askRoute = false },
-            title = { Text("Find a shelter route") },
+            onDismissRequest = { askRouteFor = null },
+            title = { Text(dialogTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
                     OutlinedTextField(
@@ -387,14 +475,19 @@ fun MapScreen(
             },
             confirmButton = {
                 TextButton(enabled = valid, onClick = {
-                    askRoute = false
+                    val parsed = parseHeadcount(headcount)
+                    val shelterId = (target as? RouteTarget.ToShelter)?.shelter?.id
+                    askRouteFor = null
                     viewModel.select(emptyList())
                     if (context.granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-                        routes.find(parseHeadcount(headcount))
-                    } else routePermission.launch(PERMISSIONS)
+                        routes.find(parsed, shelterId)
+                    } else {
+                        pendingRouteTarget = target
+                        routePermission.launch(PERMISSIONS)
+                    }
                 }) { Text("Find route") }
             },
-            dismissButton = { TextButton(onClick = { askRoute = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { askRouteFor = null }) { Text("Cancel") } },
         )
     }
 

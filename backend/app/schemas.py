@@ -132,6 +132,8 @@ class ShelterOut(BaseModel):
 class RouteRequest(Input):
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    #: Device time of the observation, for reports queued offline. Informational only.
+    observed_at: datetime | None = None
     headcount: int | None = Field(None, ge=1, le=1000, strict=True)
 
 
@@ -200,6 +202,8 @@ class HazardCreate(Input):
     description: text(1000, min_length=3)
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    #: Device time of the observation, for reports queued offline. Informational only.
+    observed_at: datetime | None = None
 
 
 class ReasonBody(Input):

@@ -94,7 +94,7 @@ class RouteService:
             raise RouteError("SHELTER_NOT_FOUND", "Shelter not found", 404)
         if not shelter.is_open:
             raise RouteError("SHELTER_CLOSED", "This shelter is marked closed.", 409)
-        if headcount is not None and (beds_available(shelter) or 0) < headcount:
+        if (beds_available(shelter) or 0) < (headcount or 1):
             raise RouteError("INSUFFICIENT_BEDS",
                              "This shelter does not report enough available beds.", 409)
         context = self._context()

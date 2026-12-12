@@ -20,11 +20,16 @@ fun ScreenColumn(title: String, content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-fun InfoCard(title: String, body: String) {
+fun InfoCard(
+    title: String,
+    body: String,
+    content: @Composable ColumnScope.() -> Unit = {},
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(Spacing.m), verticalArrangement = Arrangement.spacedBy(Spacing.s)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(body, style = MaterialTheme.typography.bodyMedium)
+            content()
         }
     }
 }

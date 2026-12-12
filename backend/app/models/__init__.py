@@ -1,0 +1,216 @@
+import enum
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def new_id() -> str:
+    return str(uuid.uuid4())
+
+
+class Role(str, enum.Enum):
+    CITIZEN = "CITIZEN"
+    SHELTER_MANAGER = "SHELTER_MANAGER"
+    ADMIN = "ADMIN"
+
+
+class ResourceType(str, enum.Enum):
+    BEDS = "beds"
+    FOOD = "food"
+    MEDICAL = "medical"
+
+
+class Timestamps:
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class User(Timestamps, Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    full_name: Mapped[str] = mapped_column(String(100))
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    phone_number: Mapped[str | None] = mapped_column(String(20))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    role: Mapped[Role] = mapped_column(default=Role.CITIZEN)
+    is_active: Mapped[bool] = mapped_column(default=True)
+
+
+class Shelter(Timestamps, Base):
+    __tablename__ = "shelters"
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90"),
+        CheckConstraint("longitude BETWEEN -180 AND 180"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(150))
+    description: Mapped[str] = mapped_column(String(1000), default="")
+    address: Mapped[str] = mapped_column(String(300))
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    contact_phone: Mapped[str | None] = mapped_column(String(20))
+    is_open: Mapped[bool] = mapped_column(default=False)
+    is_demo: Mapped[bool] = mapped_column(default=False)
+    status_updated_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    status_updated_at: Mapped[datetime | None]
+    resource_version: Mapped[int] = mapped_column(default=0)
+    inventory: Mapped[list["ShelterResource"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class ShelterResource(Base):
+    __tablename__ = "shelter_resources"
+    __table_args__ = (
+        UniqueConstraint("shelter_id", "type"),
+        CheckConstraint("available >= 0 AND available <= total"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    shelter_id: Mapped[str] = mapped_column(ForeignKey("shelters.id"))
+    type: Mapped[ResourceType]
+    available: Mapped[int]
+    total: Mapped[int]
+    updated_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(default=now, onupdate=now)
+
+
+class ShelterManager(Base):
+    __tablename__ = "shelter_managers"
+    shelter_id: Mapped[str] = mapped_column(ForeignKey("shelters.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+
+
+class HazardCategory(str, enum.Enum):
+    FLOOD = "FLOOD"
+    ROAD_BLOCKAGE = "ROAD_BLOCKAGE"
+    BRIDGE_DAMAGE = "BRIDGE_DAMAGE"
+    DEBRIS = "DEBRIS"
+    LANDSLIDE = "LANDSLIDE"
+    OTHER = "OTHER"
+
+
+class HazardSeverity(str, enum.Enum):
+    LOW = "LOW"
+    MODERATE = "MODERATE"
+    HIGH = "HIGH"
+    CRITICAL = "CRITICAL"
+
+
+class ReportStatus(str, enum.Enum):
+    PENDING = "PENDING"
+    VERIFIED = "VERIFIED"
+    REJECTED = "REJECTED"
+    EXPIRED = "EXPIRED"
+
+
+# Allowed status changes. REJECTED and EXPIRED are final.
+TRANSITIONS = {
+    ReportStatus.PENDING: {ReportStatus.VERIFIED, ReportStatus.REJECTED, ReportStatus.EXPIRED},
+    ReportStatus.VERIFIED: {ReportStatus.EXPIRED},
+    ReportStatus.REJECTED: set(),
+    ReportStatus.EXPIRED: set(),
+}
+
+
+class HazardReport(Timestamps, Base):
+    __tablename__ = "hazard_reports"
+    __table_args__ = (
+        CheckConstraint("latitude BETWEEN -90 AND 90"),
+        CheckConstraint("longitude BETWEEN -180 AND 180"),
+        Index("ix_hazard_reports_status_location", "status", "latitude", "longitude"),
+        Index("ix_hazard_reports_reporter", "reporter_id", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    reporter_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    category: Mapped[HazardCategory]
+    severity: Mapped[HazardSeverity]
+    description: Mapped[str] = mapped_column(String(1000))
+    latitude: Mapped[float]
+    longitude: Mapped[float]
+    status: Mapped[ReportStatus] = mapped_column(default=ReportStatus.PENDING)
+    # Verification metadata: only ever written by the server.
+    reviewed_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    reviewed_at: Mapped[datetime | None]
+    review_reason: Mapped[str | None] = mapped_column(String(500))
+    expires_at: Mapped[datetime | None]
+
+
+class HazardEvent(Base):
+    """Append-only history of status changes. actor_id is None for automatic expiry."""
+
+    __tablename__ = "hazard_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    report_id: Mapped[str] = mapped_column(ForeignKey("hazard_reports.id"), index=True)
+    from_status: Mapped[ReportStatus | None]
+    to_status: Mapped[ReportStatus]
+    actor_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"))
+    reason: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class SosCategory(str, enum.Enum):
+    MEDICAL = "MEDICAL"
+    TRAPPED = "TRAPPED"
+    FLOOD = "FLOOD"
+    FIRE = "FIRE"
+    SECURITY = "SECURITY"
+    OTHER = "OTHER"
+
+
+class SosStatus(str, enum.Enum):
+    """Rescue state. Delivery state (pending/failed/received) lives only on the phone."""
+    UNACKNOWLEDGED = "UNACKNOWLEDGED"
+    ACKNOWLEDGED = "ACKNOWLEDGED"
+    RESOLVED = "RESOLVED"
+    CANCELLED = "CANCELLED"
+
+
+SOS_TRANSITIONS = {
+    SosStatus.UNACKNOWLEDGED: {SosStatus.ACKNOWLEDGED, SosStatus.CANCELLED},
+    SosStatus.ACKNOWLEDGED: {SosStatus.RESOLVED, SosStatus.CANCELLED},
+    SosStatus.RESOLVED: set(),
+    SosStatus.CANCELLED: set(),
+}
+
+
+class SosAlert(Base):
+    __tablename__ = "sos_alerts"
+    __table_args__ = (
+        UniqueConstraint("sender_id", "idempotency_key"),
+        CheckConstraint("latitude IS NULL OR latitude BETWEEN -90 AND 90"),
+        CheckConstraint("longitude IS NULL OR longitude BETWEEN -180 AND 180"),
+        CheckConstraint("(latitude IS NULL) = (longitude IS NULL)"),
+        Index("ix_sos_status_created", "status", "created_at"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    category: Mapped[SosCategory]
+    headcount: Mapped[int]
+    notes: Mapped[str | None] = mapped_column(String(1000))
+    latitude: Mapped[float | None]
+    longitude: Mapped[float | None]
+    accuracy_m: Mapped[float | None]
+    location_captured_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=now)  # when the server received it
+    status: Mapped[SosStatus] = mapped_column(default=SosStatus.UNACKNOWLEDGED)
+    updated_at: Mapped[datetime] = mapped_column(default=now)
+
+
+class SosEvent(Base):
+    __tablename__ = "sos_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    alert_id: Mapped[str] = mapped_column(ForeignKey("sos_alerts.id"), index=True)
+    from_status: Mapped[SosStatus | None]
+    to_status: Mapped[SosStatus]
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(default=now)

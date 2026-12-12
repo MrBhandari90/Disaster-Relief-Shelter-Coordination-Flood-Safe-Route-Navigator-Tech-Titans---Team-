@@ -1,0 +1,145 @@
+package com.resq.emergency.data
+
+import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import retrofit2.Retrofit
+import retrofit2.converter.gson.GsonConverterFactory
+import retrofit2.http.*
+
+data class LoginRequest(val email: String, val password: String)
+data class RegisterRequest(
+    @SerializedName("full_name") val fullName: String,
+    val email: String,
+    val password: String,
+    @SerializedName("phone_number") val phoneNumber: String?,
+)
+data class User(
+    val id: String,
+    @SerializedName("full_name") val fullName: String,
+    val email: String,
+    val role: String,
+)
+data class TokenResponse(@SerializedName("access_token") val accessToken: String, val user: User)
+data class Amount(val available: Int, val total: Int)
+data class Resources(val beds: Amount?, val food: Amount?, val medical: Amount?)
+data class Shelter(
+    val id: String,
+    val name: String,
+    val address: String,
+    val latitude: Double?,
+    val longitude: Double?,
+    @SerializedName("updated_at") val updatedAt: String?,
+    @SerializedName("contact_phone") val contactPhone: String?,
+    @SerializedName("is_open") val isOpen: Boolean,
+    @SerializedName("is_demo") val isDemo: Boolean,
+    val resources: Resources,
+)
+data class ShelterPage(val items: List<Shelter>, val total: Int)
+
+data class RouteRequest(val latitude: Double, val longitude: Double, val headcount: Int?)
+/** GeoJSON order: each position is [longitude, latitude]. */
+data class LineGeometry(val coordinates: List<List<Double>>)
+data class RouteSafety(
+    val summary: String,
+    val warning: String,
+    @SerializedName("hazard_data_updated_at") val hazardDataUpdatedAt: String?,
+    /** Fingerprint of the verified hazards this route was checked against. */
+    @SerializedName("hazard_revision") val hazardRevision: String? = null,
+    @SerializedName("unmatched_hazards") val unmatchedHazards: Int = 0,
+)
+data class GraphInfo(@SerializedName("source_date") val sourceDate: String?, val attribution: String)
+data class Route(
+    @SerializedName("shelter_id") val shelterId: String,
+    @SerializedName("shelter_name") val shelterName: String,
+    @SerializedName("shelter_address") val shelterAddress: String,
+    @SerializedName("is_demo") val isDemo: Boolean,
+    @SerializedName("available_beds") val availableBeds: Int?,
+    val latitude: Double,
+    val longitude: Double,
+    @SerializedName("distance_m") val distanceM: Double,
+    @SerializedName("estimated_duration_s") val durationS: Int?,
+    @SerializedName("duration_basis") val durationBasis: String?,
+    val geometry: LineGeometry,
+    @SerializedName("origin_snap_m") val originSnapM: Double,
+    @SerializedName("destination_snap_m") val destinationSnapM: Double,
+    @SerializedName("calculated_at") val calculatedAt: String,
+    val safety: RouteSafety,
+    val graph: GraphInfo,
+)
+
+/** Public view of a report. The server never includes who reported it. */
+data class Hazard(
+    val id: String,
+    val category: String,
+    val severity: String,
+    val description: String,
+    val latitude: Double,
+    val longitude: Double,
+    /** PENDING, VERIFIED, REJECTED or EXPIRED, as confirmed by the server. */
+    val status: String,
+    @SerializedName("created_at") val createdAt: String,
+    @SerializedName("expires_at") val expiresAt: String?,
+    @SerializedName("review_reason") val reviewReason: String? = null,
+)
+data class HazardPage(val items: List<Hazard>, val total: Int, val truncated: Boolean, val revision: String)
+data class MyHazardPage(val items: List<Hazard>, val total: Int)
+data class HazardRevision(val revision: String)
+data class HazardRequest(
+    val category: String,
+    val severity: String,
+    val description: String,
+    val latitude: Double,
+    val longitude: Double,
+)
+
+data class SosRequest(
+    val category: String,
+    val headcount: Int,
+    val notes: String?,
+    val latitude: Double?,
+    val longitude: Double?,
+    @SerializedName("accuracy_m") val accuracyM: Double?,
+    /** ISO-8601 UTC time the position was captured; null when there is no position. */
+    @SerializedName("location_captured_at") val locationCapturedAt: String?,
+)
+data class SosReceipt(val id: String, val status: String)
+
+interface ResQApi {
+    @POST("api/v1/auth/register") suspend fun register(@Body body: RegisterRequest): User
+    @POST("api/v1/auth/login") suspend fun login(@Body body: LoginRequest): TokenResponse
+    @GET("api/v1/auth/me") suspend fun me(): User
+    @GET("api/v1/shelters") suspend fun shelters(@Query("page") page: Int, @Query("page_size") pageSize: Int = 20): ShelterPage
+    @GET("api/v1/hazards") suspend fun hazards(
+        @Query("min_lat") minLat: Double,
+        @Query("max_lat") maxLat: Double,
+        @Query("min_lon") minLon: Double,
+        @Query("max_lon") maxLon: Double,
+        @Query("limit") limit: Int = 300,
+    ): HazardPage
+    @GET("api/v1/hazards/revision") suspend fun hazardRevision(): HazardRevision
+    @GET("api/v1/hazards/mine") suspend fun myHazards(): MyHazardPage
+    @POST("api/v1/hazards") suspend fun submitHazard(@Body body: HazardRequest): Hazard
+    @POST("api/v1/sos") suspend fun sendSos(
+        @Header("Idempotency-Key") key: String,
+        @Body body: SosRequest,
+    ): SosReceipt
+    @GET("api/v1/sos/mine") suspend fun mySos(): List<SosReceipt>
+    @POST("api/v1/routes/nearest-shelter") suspend fun nearestShelterRoute(@Body body: RouteRequest): Route
+}
+
+fun createApi(baseUrl: String, session: SessionStore): ResQApi {
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val token = runBlocking { session.token() }
+        val request = chain.request().newBuilder()
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
+            .build()
+        val response = chain.proceed(request)
+        // Clear only if the rejected token is still the stored one.
+        if (response.code == 401 && token != null) runBlocking { session.clearIf(token) }
+        response
+    }.build()
+    return Retrofit.Builder().baseUrl(baseUrl).client(client)
+        .addConverterFactory(GsonConverterFactory.create()).build()
+        .create(ResQApi::class.java)
+}

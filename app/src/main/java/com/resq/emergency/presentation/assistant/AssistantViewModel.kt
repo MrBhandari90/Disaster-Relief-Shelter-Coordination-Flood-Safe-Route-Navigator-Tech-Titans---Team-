@@ -60,7 +60,11 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         val id = owner.value ?: return
         val shown = (topic?.label ?: text.trim()).take(MAX_INPUT_CHARS)
         if (shown.isEmpty() || _busy.value) return
-        val history = messages.value.filter { it.fromUser || it.text.startsWith(AI_LABEL) }.takeLast(4)
+        val lastBad = messages.value.indexOfLast {
+            !it.fromUser && it.text.contains("more details", ignoreCase = true)
+        }
+        val clean = if (lastBad >= 0) messages.value.drop(lastBad + 1) else messages.value
+        val history = clean.filter { it.fromUser || it.text.startsWith(AI_LABEL) }.takeLast(4)
         _busy.value = true
         job = viewModelScope.launch {
             var partial = ""
@@ -98,11 +102,18 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     /** Qwen ChatML. Control markers are stripped from all inserted text. */
     private fun prompt(history: List<UiMessage>, question: String): String {
         fun turn(role: String, text: String) = "<|im_start|>$role\n${text.replace("<|", "").replace("|>", "")}<|im_end|>\n"
-        val system = "Give direct, practical emergency and disaster safety steps for the user's situation. " +
-            "Reply in one short paragraph of 3 to 4 sentences in plain text without bullet points. " +
-            "Never introduce yourself, never say a name, and never ask for more details when a situation is given. " +
-            "Do not invent live road, shelter, or rescue status. For life-threatening danger, tell the user to call 112."
-        return turn("system", system) +
+        val system = "Give immediate, practical safety or first-aid steps for what the user describes. " +
+            "Reply in one plain-text paragraph of 3 to 4 short sentences with no bullet points and no greeting. " +
+            "Do not invent live road, shelter, or rescue status, and tell the user to call 112 for emergencies."
+        val example = turn("user", "Smoke is filling the hallway outside my apartment.") +
+            turn(
+                "assistant",
+                "Stay inside if the hallway has thick smoke, close the door, and block gaps with wet towels or cloth. " +
+                    "Keep low near the floor where the air is clearer and move to a window or balcony to signal for help. " +
+                    "Do not use elevators or open a door that feels hot. " +
+                    "Call 112 right away and share your exact floor and room.",
+            )
+        return turn("system", system) + example +
             history.joinToString("") { turn(if (it.fromUser) "user" else "assistant", it.text.removePrefix(AI_LABEL).take(400)) } +
             turn("user", question) + "<|im_start|>assistant\n"
     }
